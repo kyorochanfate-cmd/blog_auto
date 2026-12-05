@@ -161,14 +161,27 @@ def _filter_on_theme(theme: dict, products: list[dict]) -> list[dict]:
     return [products[i - 1] for i in dict.fromkeys(idx)]
 
 
-def _pick_themes(used: list[str], month: int, k: int = 3) -> list[dict]:
-    """今の季節に合い、直近で使っていないテーマを k 個ランダムに選ぶ。"""
+def _pick_themes(used: list[str], month: int, k: int = 3,
+                 weights: dict[str, float] | None = None) -> list[dict]:
+    """今の季節に合い、直近で使っていないテーマを k 個選ぶ。
+
+    weights (週1回の分析が出す「選ばれやすさ」) があれば、成績の良いテーマほど
+    選ばれやすくする。ただし偏りすぎないよう、3回に1回は重みを無視して選ぶ。
+    """
     recent = set(used[-30:])
     pool = [t for t in THEMES if month in t.get('months', range(1, 13)) and t['kw'] not in recent]
     if not pool:
         pool = [t for t in THEMES if month in t.get('months', range(1, 13))]
-    random.shuffle(pool)
-    return pool[:k]
+    weights = weights or {}
+    picked = []
+    while pool and len(picked) < k:
+        if random.random() < 1 / 3 or not weights:
+            t = random.choice(pool)
+        else:
+            t = random.choices(pool, weights=[weights.get(x['kw'], 1.0) for x in pool])[0]
+        picked.append(t)
+        pool.remove(t)
+    return picked
 
 
 def _rakuten_blog() -> dict:
@@ -293,7 +306,8 @@ def run() -> str | None:
     now = datetime.now(JST)
     blog = _rakuten_blog()
 
-    for theme in _pick_themes(used, now.month):
+    from .performance import load_theme_weights
+    for theme in _pick_themes(used, now.month, weights=load_theme_weights()):
         products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:3]
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))

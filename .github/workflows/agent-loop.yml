@@ -4,10 +4,12 @@ on:
   schedule:
     # 毎日 07:00 JST に GA4集計 → 商品紹介記事 → 公開
     - cron: '0 22 * * *'
+    # 毎週月曜 06:30 JST に週1回の分析と改善
+    - cron: '30 21 * * 0'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'all / write-products / publish / cleanup-drafts / fetch-data'
+        description: 'all / write-products / publish / weekly-review / gsc-token / gsc-verify / cleanup-drafts'
         required: true
         default: 'all'
       confirm_delete:
@@ -43,6 +45,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "mode=${{ github.event.inputs.mode }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.schedule }}" = "30 21 * * 0" ]; then
+            echo "mode=weekly-review" >> $GITHUB_OUTPUT
           else
             echo "mode=all" >> $GITHUB_OUTPUT
           fi

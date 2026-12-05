@@ -30,6 +30,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument('--cleanup-drafts', action='store_true',
                    help='このシステムが送った Hatena の下書きを削除 (HATENA_CLEANUP_CONFIRM=1 の時だけ実際に削除)')
     g.add_argument('--publish', action='store_true', help='D: 投稿待ち記事を公開')
+    g.add_argument('--weekly-review', action='store_true', help='週1回: 記事ごとの成績を分析し、テーマ・タイトルを改善')
+    g.add_argument('--gsc-token', action='store_true', help='Search Console 所有権確認用の meta タグを表示 (一度だけ)')
+    g.add_argument('--gsc-verify', action='store_true', help='meta タグを貼った後、所有権を確認して登録 (一度だけ)')
     g.add_argument('--backfill', action='store_true', help='既存の posted 記事を④公開済みに取り込む (一度だけ実行)')
     g.add_argument('--all', action='store_true', help='毎日の実行: GA4集計 → 商品紹介記事 → 公開')
     parser.add_argument('--verbose', '-v', action='store_true')
@@ -46,6 +49,31 @@ def main(argv: list[str] | None = None) -> int:
                    product_writer, sheets, trend_analyzer)
 
     rc = 0
+
+    if args.gsc_token or args.gsc_verify:
+        from . import gsc_verify
+        try:
+            if args.gsc_token:
+                print('[gsc] はてなブログの「headに要素を追加」に貼るタグ:')
+                print(gsc_verify.get_token())
+            else:
+                print(f'[gsc] 所有権を確認し、Search Console に登録しました: {gsc_verify.verify()}')
+        except Exception as e:
+            logging.exception('gsc setup failed')
+            print(f'[gsc] ERROR: {e}', file=sys.stderr)
+            return 1
+        return 0
+
+    if args.weekly_review:
+        from . import performance
+        try:
+            r = performance.run()
+            print('[weekly] ' + ' | '.join(str(x) for x in r['row']))
+        except Exception as e:
+            logging.exception('weekly review failed')
+            print(f'[weekly] ERROR: {e}', file=sys.stderr)
+            return 1
+        return 0
 
     if args.cleanup_drafts:
         hatena_cleanup.run(confirm=os.environ.get('HATENA_CLEANUP_CONFIRM') == '1')
