@@ -43,6 +43,7 @@ class QueuedArticle:
     id: str
     title: str
     body_md: str
+    created_at: str = ''
 
 
 def _service():
@@ -112,12 +113,13 @@ def fetch_pending_articles() -> list[QueuedArticle]:
     out: list[QueuedArticle] = []
     for idx, row in enumerate(values[1:], start=2):
         padded = row + [''] * (len(QUEUE_HEADER) - len(row))
-        rid, _created, title, body, status, *_ = padded
+        rid, created, title, body, status, *_ = padded
         if status and status.lower() not in ('', 'pending'):
             continue
         if not title or not body:
             continue
-        out.append(QueuedArticle(row=idx, id=rid or f'row{idx}', title=title, body_md=body))
+        out.append(QueuedArticle(row=idx, id=rid or f'row{idx}', title=title, body_md=body,
+                                 created_at=created))
     return out
 
 
@@ -174,6 +176,26 @@ def list_queue_titles() -> list[str]:
         range=f"'{SHEET_QUEUE}'!C2:C",
     ).execute()
     return [row[0] for row in got.get('values', []) if row]
+
+
+def list_queue_ids() -> list[str]:
+    """③投稿待ち記事の ID 列 (商品紹介記事はテーマを ID に含めている)。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(),
+        range=f"'{SHEET_QUEUE}'!A2:A",
+    ).execute()
+    return [row[0] for row in got.get('values', []) if row]
+
+
+def list_agent_posted_urls() -> set[str]:
+    """このシステムが Hatena に送った記事の URL (③で status=posted のもの)。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(),
+        range=f"'{SHEET_QUEUE}'!E2:F",
+    ).execute()
+    return {r[1] for r in got.get('values', []) if len(r) >= 2 and r[0] == 'posted' and r[1]}
 
 
 def append_queue_article(article_id: str, created_at: str, title: str, body_md: str) -> None:

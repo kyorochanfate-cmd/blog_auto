@@ -17,5 +17,3 @@ tmp/
 *.yaml
 *.yml (if contains credentials)
 
-# 資格カレンダーのビルド生成物
-shikaku/dist/

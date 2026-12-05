@@ -37,6 +37,17 @@ log = logging.getLogger(__name__)
 
 ATOM_ENDPOINT = 'https://blog.hatena.ne.jp/{user}/{blog}/atom/entry'
 
+# この日数より前に作成された投稿待ち記事は公開しない
+STALE_DAYS = 3
+
+
+def _is_stale(created_at: str) -> bool:
+    try:
+        created = datetime.strptime(created_at.strip()[:10], '%Y-%m-%d').date()
+    except ValueError:
+        return True  # 作成日が読めない行は手作業の行かもしれないので公開しない
+    return (datetime.now(timezone.utc).date() - created).days > STALE_DAYS
+
 
 def _convert_product_cards(body_md: str) -> str:
     """[PRODUCT_CARD: 商品名] を実商品カードHTMLに置換。
@@ -117,6 +128,11 @@ def run() -> tuple[int, int]:
 
     ok = ng = 0
     for art in pending:
+        if _is_stale(art.created_at):
+            # 何日も前に書かれて残っていた記事は内容が古いので公開しない
+            sheets.mark_failed(art.row, f'stale: {STALE_DAYS}日以上前に作成された記事のため公開しませんでした')
+            log.info('Skipped stale row=%d title=%s', art.row, art.title)
+            continue
         try:
             hatena_url = _post_entry(art.title, art.body_md)
             ts = datetime.now(timezone.utc).isoformat(timespec='seconds')

@@ -2,14 +2,21 @@ name: agent-loop
 
 on:
   schedule:
-    # 毎日 07:00 JST に A→B→C→D を一気に実行
+    # 毎日 07:00 JST に GA4集計 → 商品紹介記事 → 公開
     - cron: '0 22 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'fetch-data / analyze / write / publish / all'
+        description: 'all / write-products / publish / cleanup-drafts / fetch-data'
         required: true
         default: 'all'
+      confirm_delete:
+        description: 'cleanup-drafts で実際に削除するなら yes'
+        required: false
+        default: 'no'
+
+permissions:
+  contents: write
 
 jobs:
   run:
@@ -53,7 +60,9 @@ jobs:
           HATENA_USER_ID: ${{ secrets.HATENA_USER_ID }}
           HATENA_BLOG_ID: ${{ secrets.HATENA_BLOG_ID }}
           HATENA_API_KEY: ${{ secrets.HATENA_API_KEY }}
-          HATENA_DRAFT: ${{ vars.HATENA_DRAFT || '1' }}
+          # 既定は公開。下書き止めに戻すなら Actions の Variables に HATENA_DRAFT=1
+          HATENA_DRAFT: ${{ vars.HATENA_DRAFT || '0' }}
+          HATENA_CLEANUP_CONFIRM: ${{ github.event.inputs.confirm_delete == 'yes' && '1' || '0' }}
           RAKUTEN_APP_ID: ${{ secrets.RAKUTEN_APP_ID }}
           RAKUTEN_ACCESS_KEY: ${{ secrets.RAKUTEN_ACCESS_KEY }}
           RAKUTEN_AFFILIATE_ID: ${{ secrets.RAKUTEN_AFFILIATE_ID }}
@@ -64,3 +73,17 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: dummy.apps.googleusercontent.com
           ALLOWED_EMAILS: dummy@example.com
         run: python -m agent_loop.main --${{ steps.mode.outputs.mode }}
+
+      # GitHub はリポジトリに60日間変更がないと定期実行を自動で止める。
+      # 最後のコミットから45日以上たっていたら空のコミットを1つだけ入れて防ぐ (月1回程度)
+      - name: Keep schedule alive
+        if: always() && github.event_name == 'schedule'
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive: 定期実行の自動停止を防ぐ"
+            git push
+          fi
