@@ -246,7 +246,7 @@ def _pick_title_with_meta(
     trending: list[dict], feedback: list[dict],
 ) -> dict:
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
 
     prompt = _TITLE_PROMPT.format(
         policy=policy or '(なし)',
@@ -288,7 +288,7 @@ def _write_body_once(
     rewrite_context: dict | None = None,
 ) -> str:
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
 
     prompt = _BODY_PROMPT.format(
         title=title,
@@ -315,7 +315,7 @@ def _write_body_once(
 
 def _self_critique(title: str, angle_text: str, body: str) -> dict:
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
     prompt = _CRITIQUE_PROMPT.format(title=title, angle=angle_text, body=body[:6000])
     try:
         data = _gemini_json(client, model, prompt)

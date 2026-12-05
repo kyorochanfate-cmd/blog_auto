@@ -147,7 +147,7 @@ def _filter_on_theme(theme: dict, products: list[dict]) -> list[dict]:
     if not products:
         return []
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
     items = '\n'.join(f'{i}. {p["name"][:120]}' for i, p in enumerate(products, 1))
     prompt = (_FILTER_PROMPT.replace('{theme}', theme['name'])
               .replace('{{', '{').replace('}}', '}').replace('{items}', items))
@@ -232,8 +232,9 @@ def _strip_fences(s: str) -> str:
 
 
 def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
+    """紹介文を書く。記事本文は上位モデル (GEMINI_WRITER_MODEL) で書き、
+    使えない時 (課金が無効・上限など) は GEMINI_MODEL で書く。"""
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
     # 商品説明文に { } が入ることがあるので str.format は使わない
     prompt = (_PROMPT.replace('{theme}', theme['name'])
               .replace('{n}', str(len(products)))
@@ -241,8 +242,18 @@ def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
               .replace('{products}', _format_products(products)))
     if fix_note:
         prompt += f'\n\n# 前回の下書きの問題（必ず直す）\n{fix_note}\n'
-    resp = client.models.generate_content(model=model, contents=prompt)
-    return json.loads(_strip_fences(resp.text or '{}'))
+    models = [m for m in dict.fromkeys([os.environ.get('GEMINI_WRITER_MODEL', ''),
+                                         os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')]) if m]
+    last_err = None
+    for model in models:
+        try:
+            resp = client.models.generate_content(model=model, contents=prompt)
+            log.info('article written with %s', model)
+            return json.loads(_strip_fences(resp.text or '{}'))
+        except Exception as e:  # 課金なしで上位モデルが使えない時など
+            last_err = e
+            log.warning('model %s failed, falling back: %s', model, str(e)[:200])
+    raise last_err
 
 
 def _short_name(candidate: str, product_name: str) -> str:

@@ -209,7 +209,7 @@ _TITLE_PROMPT = """ガジェット紹介ブログの記事タイトルを書き�
 def rewrite_title(title: str, queries: list[str]) -> str:
     from google import genai
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
-    model = os.environ.get('GEMINI_MODEL', 'gemini-3.5-flash-lite')
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
     prompt = _TITLE_PROMPT.replace('{title}', title).replace('{queries}', '、'.join(queries) or '(不明)')
     resp = client.models.generate_content(model=model, contents=prompt)
     new = (resp.text or '').strip().splitlines()[0].strip().strip('「」"')

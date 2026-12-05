@@ -60,7 +60,11 @@ jobs:
           GSC_SITE_URL: ${{ secrets.GSC_SITE_URL }}
           GSC_LOOKBACK_DAYS: '28'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.5-flash-lite
+          # 細かい作業 (商品の選別・分析・タイトル) は無料枠のある Flash
+          GEMINI_MODEL: gemini-3.8-flash
+          # 記事本文は上位モデル。Google AI Pro の毎月10ドルのクレジットで賄う想定 (月4〜5ドル程度)。
+          # 課金が有効でない等で使えない時は自動で GEMINI_MODEL で書く
+          GEMINI_WRITER_MODEL: gemini-4-neon
           HATENA_USER_ID: ${{ secrets.HATENA_USER_ID }}
           HATENA_BLOG_ID: ${{ secrets.HATENA_BLOG_ID }}
           HATENA_API_KEY: ${{ secrets.HATENA_API_KEY }}

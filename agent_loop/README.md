@@ -83,6 +83,7 @@ secrets に `.env` の中身（GEMINI_API_KEY / HATENA_*  / SPREADSHEET_ID / GA4
 5. 各商品の紹介文の直後に、その商品そのもののカード (楽天アフィリエイトリンク + Amazon検索リンク) を置く
 6. 3日以上前に作られて残っていた投稿待ち記事は公開しない
 
+- モデル: 記事本文は GEMINI_WRITER_MODEL (gemini-4-neon、Google AI Pro の毎月10ドルのクレジットで賄う想定)、それ以外は GEMINI_MODEL (gemini-3.8-flash、無料枠)。上位モデルが使えない時は自動で Flash で書く
 - 公開/下書き: 既定は公開。下書き止めに戻すなら Actions の Variables に `HATENA_DRAFT=1`
 - 過去の下書きの削除: Actions で mode=`cleanup-drafts` を実行すると対象一覧だけ表示。`confirm_delete=yes` で実際に削除 (③で status=posted のもの = このシステムが送った下書きだけが対象)
 - 定期実行の自動停止対策: 最後のコミットから45日たつと空コミットを1つ入れる
