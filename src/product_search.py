@@ -206,8 +206,60 @@ def _fetch_candidates(keyword, blog, sort):
             'affiliate_url': (item.get('affiliateUrl') or item.get('itemUrl') or '').strip(),
             'shop': (item.get('shopName') or '').strip(),
             'review_count': int(item.get('reviewCount') or 0),
+            'review_average': float(item.get('reviewAverage') or 0),
+            'caption': _clean_caption(item.get('itemCaption') or ''),
+            'item_code': (item.get('itemCode') or '').strip(),
         })
     return out
+
+
+def _clean_caption(text):
+    """商品説明文からタグ・URL・連続空白を除き、プロンプトに入れられる長さにする。"""
+    text = re.sub(r'<[^>]+>', ' ', text)
+    text = re.sub(r'https?://\S+', ' ', text)
+    text = re.sub(r'[ \t\u3000]+', ' ', text)
+    text = re.sub(r'\s*\n\s*', '\n', text)
+    return text.strip()[:1500]
+
+
+def search_popular(keyword, blog, limit=3, min_reviews=20, min_average=4.0):
+    """テーマ (例: 'モバイルバッテリー 10000mAh') で、レビューが多く評価の高い
+    本体商品を最大 limit 件返す。紹介記事の題材選び用。
+
+    - レビュー件数・平均の下限で、実績のない商品を外す
+    - キーワード自体がアクセサリを指していなければ、アクセサリ商品を外す
+    - ほぼ同じ商品 (同じ店の色違い・名前の大半が同じもの) は1つにまとめる
+    """
+    candidates = _fetch_candidates(keyword, blog, '-reviewCount')
+    # テーマの中心語 (数字を含まない語: 'モバイルバッテリー' '加湿器' など) が商品名に
+    # 無いものは別の商品。例: 'モバイルバッテリー 10000mAh' で充電式カイロを拾わない
+    def _squash(x):
+        return re.sub(r'[\s\-_・]', '', _normalize(x))
+    core_words = [_squash(w) for w in keyword.split() if w and not re.search(r'\d', w)]
+    candidates = [c for c in candidates if all(w in _squash(c['name']) for w in core_words)]
+    kw_lower = keyword.lower()
+    kw_is_accessory = any(w.lower() in kw_lower for w in _ACCESSORY_WORDS)
+    picked = []
+    for c in candidates:
+        if c['review_count'] < min_reviews or c['review_average'] < min_average:
+            continue
+        if not kw_is_accessory and any(w in c['name'] for w in _ACCESSORY_WORDS):
+            continue
+        toks = _tokens(c['name'])
+        dup = False
+        for p in picked:
+            ptoks = _tokens(p['name'])
+            overlap = len(toks & ptoks) / max(1, min(len(toks), len(ptoks)))
+            if (p['shop'] == c['shop'] and overlap > 0.5) or overlap > 0.8:
+                dup = True
+                break
+        if dup:
+            continue
+        picked.append(c)
+        if len(picked) >= limit:
+            break
+    print(f'[product-search] popular "{keyword}": {len(picked)} picked from {len(candidates)}', flush=True)
+    return picked
 
 
 def search(keyword, blog, hits=1, sort='standard', min_relevance=0.45):
@@ -228,6 +280,18 @@ def search(keyword, blog, hits=1, sort='standard', min_relevance=0.45):
     Returns:
         [{'name','price','image_url','affiliate_url','shop'}, ...] or []
     """
+    # ブランド名を伴わない「型番だけ」のキーワードは検索しない。
+    # 例: "DR02" だけだと、たまたま型番が一致する全く無関係な他社製品
+    # (別ジャンル・別ブランド) がヒットしても見分けようがない。
+    # "iFLYTEK S6" や "Sony WH-1000XM5" のように語が2つ以上あれば通す。
+    kw_word_count = len(_tokens(keyword))
+    if kw_word_count < 2:
+        print(
+            f'[product-search] "{keyword}": キーワードにブランド名が無く曖昧なため検索スキップ',
+            flush=True,
+        )
+        return []
+
     candidates = _fetch_candidates(keyword, blog, sort)
     if not candidates:
         return []

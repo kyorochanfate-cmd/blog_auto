@@ -43,6 +43,7 @@ class QueuedArticle:
     id: str
     title: str
     body_md: str
+    created_at: str = ''
 
 
 def _service():
@@ -112,12 +113,13 @@ def fetch_pending_articles() -> list[QueuedArticle]:
     out: list[QueuedArticle] = []
     for idx, row in enumerate(values[1:], start=2):
         padded = row + [''] * (len(QUEUE_HEADER) - len(row))
-        rid, _created, title, body, status, *_ = padded
+        rid, created, title, body, status, *_ = padded
         if status and status.lower() not in ('', 'pending'):
             continue
         if not title or not body:
             continue
-        out.append(QueuedArticle(row=idx, id=rid or f'row{idx}', title=title, body_md=body))
+        out.append(QueuedArticle(row=idx, id=rid or f'row{idx}', title=title, body_md=body,
+                                 created_at=created))
     return out
 
 
@@ -174,6 +176,26 @@ def list_queue_titles() -> list[str]:
         range=f"'{SHEET_QUEUE}'!C2:C",
     ).execute()
     return [row[0] for row in got.get('values', []) if row]
+
+
+def list_queue_ids() -> list[str]:
+    """③投稿待ち記事の ID 列 (商品紹介記事はテーマを ID に含めている)。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(),
+        range=f"'{SHEET_QUEUE}'!A2:A",
+    ).execute()
+    return [row[0] for row in got.get('values', []) if row]
+
+
+def list_agent_posted_urls() -> set[str]:
+    """このシステムが Hatena に送った記事の URL (③で status=posted のもの)。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(),
+        range=f"'{SHEET_QUEUE}'!E2:F",
+    ).execute()
+    return {r[1] for r in got.get('values', []) if len(r) >= 2 and r[0] == 'posted' and r[1]}
 
 
 def append_queue_article(article_id: str, created_at: str, title: str, body_md: str) -> None:
@@ -282,3 +304,83 @@ def mark_failed(row: int, error: str) -> None:
         valueInputOption='RAW',
         body={'values': [['failed', '', '', error[:500]]]},
     ).execute()
+
+
+# ──────────────── 週1回の分析用シート ────────────────
+
+SHEET_WEEKLY = '⑥週報'
+SHEET_THEMES = '⑦テーマ評価'
+SHEET_SALES = '⑧売上（月1回手入力）'
+SHEET_CHANGES = '⑨改善ログ'
+
+WEEKLY_HEADER = ['週', '検索表示', '検索クリック', 'PV', '商品リンククリック', '記事数',
+                 '①検索で上位に出ていない', '②タイトルが弱い', '③すぐ帰られる', '④リンクが押されない',
+                 '問題なし', '判定保留(データ不足)', '今週やったこと', '売上(直近の手入力)']
+THEMES_HEADER = ['テーマ', '記事数', '検索表示', 'PV', '商品リンククリック', 'スコア', '選ばれやすさ', '更新日']
+SALES_HEADER = ['月(例 2026-12)', '楽天の成果(円)', 'Amazonの成果(円)', 'メモ']
+CHANGES_HEADER = ['日付', '記事URL', '変更内容', '変更前', '変更後', '変更前の数値', '状態', '判定日', '判定結果']
+
+
+def ensure_sheet(name: str, header: list[str]) -> None:
+    svc = _service()
+    sid = _spreadsheet_id()
+    meta = svc.spreadsheets().get(spreadsheetId=sid).execute()
+    if name not in {s['properties']['title'] for s in meta.get('sheets', [])}:
+        svc.spreadsheets().batchUpdate(spreadsheetId=sid, body={
+            'requests': [{'addSheet': {'properties': {'title': name}}}]}).execute()
+    got = svc.spreadsheets().values().get(spreadsheetId=sid, range=f"'{name}'!1:1").execute()
+    if not got.get('values'):
+        svc.spreadsheets().values().update(
+            spreadsheetId=sid, range=f"'{name}'!A1", valueInputOption='RAW',
+            body={'values': [header]}).execute()
+
+
+def read_rows(name: str) -> list[dict]:
+    """1行目を見出しとして、2行目以降を dict のリストで返す。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(spreadsheetId=_spreadsheet_id(), range=f"'{name}'!A1:Z").execute()
+    values = got.get('values', [])
+    if len(values) <= 1:
+        return []
+    header = values[0]
+    return [{h: (r[i] if i < len(r) else '') for i, h in enumerate(header)} | {'_row': n}
+            for n, r in enumerate(values[1:], start=2)]
+
+
+def append_rows(name: str, rows: list[list]) -> None:
+    if not rows:
+        return
+    _service().spreadsheets().values().append(
+        spreadsheetId=_spreadsheet_id(), range=f"'{name}'!A1", valueInputOption='RAW',
+        insertDataOption='INSERT_ROWS', body={'values': rows}).execute()
+
+
+def replace_rows(name: str, header: list[str], rows: list[list]) -> None:
+    """見出しを残して中身を入れ替える。"""
+    svc = _service()
+    sid = _spreadsheet_id()
+    svc.spreadsheets().values().clear(spreadsheetId=sid, range=f"'{name}'!A2:Z").execute()
+    if rows:
+        svc.spreadsheets().values().update(
+            spreadsheetId=sid, range=f"'{name}'!A2", valueInputOption='RAW',
+            body={'values': rows}).execute()
+
+
+def update_cells(name: str, row: int, first_col: str, values: list) -> None:
+    _service().spreadsheets().values().update(
+        spreadsheetId=_spreadsheet_id(), range=f"'{name}'!{first_col}{row}",
+        valueInputOption='RAW', body={'values': [values]}).execute()
+
+
+def list_posted_articles() -> list[dict]:
+    """③で公開済みの記事: id, title, url, posted_at。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(), range=f"'{SHEET_QUEUE}'!A2:G").execute()
+    out = []
+    for r in got.get('values', []):
+        r = r + [''] * (7 - len(r))
+        rid, _created, title, _body, status, url, posted_at = r[:7]
+        if status == 'posted' and url:
+            out.append({'id': rid, 'title': title, 'url': url, 'posted_at': posted_at})
+    return out
