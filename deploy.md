@@ -80,7 +80,7 @@ gcloud run deploy gadget-blog `
   --memory 512Mi `
   --timeout 600 `
   --cpu-boost `
-  --set-env-vars "GEMINI_API_KEY=AIzaSyCe0Ao3d1m-42ey3DtJZrjUqrnwopnlJfQ,GEMINI_MODEL=gemini-3.1-flash-lite-preview,HATENA_ID=tako-chan,HATENA_API_KEY=osokt5ar96,HATENA_BLOG_DOMAIN=tako-karamaru.hatenablog.com,APP_PASSWORD=YOUR_PASSWORD,FLASK_SECRET_KEY=YOUR_RANDOM_STRING,GMAIL_ADDRESS=kyorochan.fate@gmail.com,GMAIL_APP_PASSWORD=yvqh lqnc ibqe lafw"
+  --set-env-vars "GEMINI_API_KEY=YOUR_GEMINI_KEY,GEMINI_MODEL=gemini-3.8-flash,HATENA_ID=YOUR_HATENA_ID,HATENA_API_KEY=YOUR_HATENA_API_KEY,HATENA_BLOG_DOMAIN=YOUR_BLOG.hatenablog.com,APP_PASSWORD=YOUR_PASSWORD,FLASK_SECRET_KEY=YOUR_RANDOM_STRING,GMAIL_ADDRESS=YOUR_GMAIL,GMAIL_APP_PASSWORD=YOUR_GMAIL_APP_PASSWORD"
 ```
 
 > **`--cpu-boost`**: コールドスタート時の起動CPUを2倍にブースト。スケールゼロから戻る時間が約50%短縮される (無料機能)。

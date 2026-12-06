@@ -95,7 +95,7 @@ echo "==========================================="
 2. ダッシュボード → **設定** → **詳細設定**
 3. ページ下部 **AtomPub** 欄に「ルートエンドポイント」と「APIキー」がある
 4. **APIキー**（英数字の長い文字列）をコピー
-5. ついでに **はてなID**（例: `kyorochan-fate`）と **ブログID**（例: `kyorochan-fate.hatenablog.com`）も控える
+5. ついでに **はてなID**（例: `your-hatena-id`）と **ブログID**（例: `your-hatena-id.hatenablog.com`）も控える
 
 ---
 
@@ -148,8 +148,8 @@ gh secret set GCP_SA_KEY < google_creds.json
 gh secret set SPREADSHEET_ID -b "1AbC...XyZ"
 gh secret set GA4_PROPERTY_ID -b "123456789"
 gh secret set GEMINI_API_KEY -b "AIza..."
-gh secret set HATENA_USER_ID -b "kyorochan-fate"
-gh secret set HATENA_BLOG_ID -b "kyorochan-fate.hatenablog.com"
+gh secret set HATENA_USER_ID -b "your-hatena-id"
+gh secret set HATENA_BLOG_ID -b "your-hatena-id.hatenablog.com"
 gh secret set HATENA_API_KEY -b "はてなAPIキー"
 ```
 

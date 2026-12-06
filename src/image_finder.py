@@ -13,7 +13,7 @@ _COMMERCIAL_OK = ['cc0', 'cc by 4.0', 'cc by 3.0', 'cc by 2.5', 'cc by 2.0', 'cc
                   'cc by-sa 4.0', 'cc by-sa 3.0', 'cc by-sa 2.5', 'cc by-sa 2.0', 'cc by-sa 1.0',
                   'public domain', 'pd-', 'public_domain', 'pdm']
 _IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp')
-_HEADERS = {'User-Agent': 'BlogAutoTool/1.0 (kyorochan.fate@gmail.com)'}
+_HEADERS = {'User-Agent': 'BlogAutoTool/1.0'}
 
 
 def _is_commercially_usable(license_str):
