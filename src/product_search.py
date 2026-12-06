@@ -334,9 +334,11 @@ def build_card_html(keyword, product, amazon_tag=''):
     記事HTMLに直接 style 属性を埋め込む。テーマを変えても見た目は壊れない。
 
     Args:
-        keyword: Gemini が指定した商品名(Amazon検索URL生成にも使う)
+        keyword: 短い商品名 (Amazon検索URL生成に使う)
         product: search() の戻り値の1要素 dict
-        amazon_tag: Amazon アソシエイトタグ(あれば付与)
+        amazon_tag: Amazon アソシエイトタグ。空なら Amazon ボタンを出さない
+            (アカウントが無い・止まっている時に、売上にならないリンクで
+             楽天で買う人を逃がさないため)
 
     Returns:
         HTML 文字列
@@ -346,10 +348,8 @@ def build_card_html(keyword, product, amazon_tag=''):
     img = product.get('image_url', '')
     rakuten_url = product.get('affiliate_url', '')
 
-    # Amazon検索URL (tag 付与は既存の _apply_amazon_affiliate に任せる)
-    amazon_url = f'https://www.amazon.co.jp/s?k={quote(keyword)}'
-    if amazon_tag:
-        amazon_url += f'&tag={amazon_tag}'
+    amazon_tag = (amazon_tag or '').strip()
+    amazon_url = f'https://www.amazon.co.jp/s?k={quote(keyword)}&tag={amazon_tag}' if amazon_tag else ''
 
     # 商品名は楽天の長い名前を80字にカット
     display_name = name if len(name) <= 80 else name[:77] + '…'
@@ -405,8 +405,9 @@ def build_card_html(keyword, product, amazon_tag=''):
         + (f'    <p style="{s_brand}">{_html_escape(brand)}</p>\n' if brand else '')
         + f'    {price_html}\n'
         f'    <div style="{s_btns}">\n'
-        f'      <a style="{s_btn_amazon}" href="{amazon_url}" target="_blank" rel="nofollow sponsored noopener">Amazon</a>\n'
-        f'      <a style="{s_btn_rakuten}" href="{_html_escape(rakuten_url)}" target="_blank" rel="nofollow sponsored noopener">楽天市場</a>\n'
+        + (f'      <a style="{s_btn_amazon}" href="{amazon_url}" target="_blank" rel="nofollow sponsored noopener">Amazon</a>\n'
+           if amazon_url else '')
+        + f'      <a style="{s_btn_rakuten}" href="{_html_escape(rakuten_url)}" target="_blank" rel="nofollow sponsored noopener">楽天市場</a>\n'
         f'    </div>\n'
         f'  </div>\n'
         f'</div>\n'
@@ -530,3 +531,51 @@ def replace_placeholders(markdown_body, blog):
     import re as _re
     out = _re.sub(r'\n{4,}', '\n\n\n', out)
     return out
+
+
+# ──────────────── 公開済み記事の商品リンク点検 ────────────────
+
+def item_code_from_url(url):
+    """楽天の商品URL / アフィリエイトURL から itemCode ('shop:item') を取り出す。無ければ ''。"""
+    from urllib.parse import parse_qs, unquote, urlparse
+    u = urlparse(url or '')
+    if u.netloc.endswith('afl.rakuten.co.jp'):
+        pc = parse_qs(u.query).get('pc', [''])[0]
+        u = urlparse(unquote(pc))
+    if u.netloc != 'item.rakuten.co.jp':
+        return ''
+    parts = [x for x in u.path.split('/') if x]
+    return f'{parts[0]}:{parts[1]}' if len(parts) >= 2 else ''
+
+
+def item_available(item_code, blog):
+    """楽天でその商品がまだ買えるか。True / False、API が使えない時は None (判断しない)。"""
+    app_id = (blog.get('rakuten_app_id') or '').strip()
+    access_key = (blog.get('rakuten_access_key') or '').strip()
+    if not (app_id and access_key and item_code):
+        return None
+    elapsed = time.time() - _last_call_ts[0]
+    if elapsed < _MIN_INTERVAL:
+        time.sleep(_MIN_INTERVAL - elapsed)
+    try:
+        r = requests.get(_API_URL, params={
+            'format': 'json', 'itemCode': item_code, 'applicationId': app_id,
+            'accessKey': access_key, 'availability': 1, 'hits': 1,
+        }, headers={'Origin': _DEFAULT_ORIGIN}, timeout=12)
+    except Exception as e:
+        print(f'[product-search] item check error: {e}', flush=True)
+        return None
+    finally:
+        _last_call_ts[0] = time.time()
+    if r.status_code != 200:
+        print(f'[product-search] item check HTTP {r.status_code}: {r.text[:200]}', flush=True)
+        return None
+    return bool(r.json().get('Items'))
+
+
+def rakuten_search_affiliate_url(query, affiliate_id):
+    """楽天市場の検索結果ページへのアフィリエイトリンク (販売終了した商品の代わりに使う)。"""
+    target = f'https://search.rakuten.co.jp/search/mall/{quote(query)}/'
+    if not affiliate_id:
+        return target
+    return f'https://hb.afl.rakuten.co.jp/hgc/{affiliate_id}/?pc={quote(target, safe="")}'

@@ -1,11 +1,10 @@
 name: agent-loop
 
+# 2026年12月から、毎朝の記事作成と週1回の分析は Google Cloud (Cloud Run ジョブ) で動かしている
+# (deploy/setup_cloud_run.sh)。GitHub Actions の定期実行は遅れ・停止が多かったため止めた。
+# ここは手動で動かす予備としてだけ残す。all / write-products / publish をここで動かすと、
+# Cloud Run と合わせて同じ日に2本投稿されるので注意。
 on:
-  schedule:
-    # 毎日 07:00 JST に GA4集計 → 商品紹介記事 → 公開
-    - cron: '0 22 * * *'
-    # 毎週月曜 06:30 JST に週1回の分析と改善
-    - cron: '30 21 * * 0'
   workflow_dispatch:
     inputs:
       mode:
@@ -18,7 +17,7 @@ on:
         default: 'no'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   run:
@@ -45,8 +44,6 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "mode=${{ github.event.inputs.mode }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "30 21 * * 0" ]; then
-            echo "mode=weekly-review" >> $GITHUB_OUTPUT
           else
             echo "mode=all" >> $GITHUB_OUTPUT
           fi
@@ -60,11 +57,8 @@ jobs:
           GSC_SITE_URL: ${{ secrets.GSC_SITE_URL }}
           GSC_LOOKBACK_DAYS: '28'
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          # 細かい作業 (商品の選別・分析・タイトル) は無料枠のある Flash
+          # 記事本文も含めて無料枠の Flash で書く
           GEMINI_MODEL: gemini-3.8-flash
-          # 記事本文は上位モデル。Google AI Pro の毎月10ドルのクレジットで賄う想定 (月4〜5ドル程度)。
-          # 課金が有効でない等で使えない時は自動で GEMINI_MODEL で書く
-          GEMINI_WRITER_MODEL: gemini-4-neon
           HATENA_USER_ID: ${{ secrets.HATENA_USER_ID }}
           HATENA_BLOG_ID: ${{ secrets.HATENA_BLOG_ID }}
           HATENA_API_KEY: ${{ secrets.HATENA_API_KEY }}
@@ -81,17 +75,3 @@ jobs:
           GOOGLE_OAUTH_CLIENT_ID: dummy.apps.googleusercontent.com
           ALLOWED_EMAILS: dummy@example.com
         run: python -m agent_loop.main --${{ steps.mode.outputs.mode }}
-
-      # GitHub はリポジトリに60日間変更がないと定期実行を自動で止める。
-      # 最後のコミットから45日以上たっていたら空のコミットを1つだけ入れて防ぐ (月1回程度)
-      - name: Keep schedule alive
-        if: always() && github.event_name == 'schedule'
-        run: |
-          last=$(git log -1 --format=%ct)
-          now=$(date +%s)
-          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
-            git config user.name  "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit --allow-empty -m "keepalive: 定期実行の自動停止を防ぐ"
-            git push
-          fi

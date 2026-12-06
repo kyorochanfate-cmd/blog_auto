@@ -6,6 +6,7 @@ Modes (in execution order for --all):
   --write       C: ②方針 → Gemini → ③投稿待ち記事
   --publish     D: ③投稿待ち記事 → Hatena AtomPub
   --all         毎日の実行: A → 商品紹介記事 → D
+  --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、そのあと --all
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument('--gsc-verify', action='store_true', help='meta タグを貼った後、所有権を確認して登録 (一度だけ)')
     g.add_argument('--backfill', action='store_true', help='既存の posted 記事を④公開済みに取り込む (一度だけ実行)')
     g.add_argument('--all', action='store_true', help='毎日の実行: GA4集計 → 商品紹介記事 → 公開')
+    g.add_argument('--scheduled', action='store_true',
+                   help='毎朝の自動実行: 月曜 (日本時間) は週1回の分析を先に行い、そのあと --all')
     parser.add_argument('--verbose', '-v', action='store_true')
     args = parser.parse_args(argv)
 
@@ -49,6 +52,14 @@ def main(argv: list[str] | None = None) -> int:
                    product_writer, sheets, trend_analyzer)
 
     rc = 0
+
+    if args.scheduled:
+        from datetime import datetime, timedelta, timezone
+        weekly_rc = 0
+        if datetime.now(timezone(timedelta(hours=9))).weekday() == 0:  # 月曜
+            weekly_rc = main(['--weekly-review'] + (['-v'] if args.verbose else []))
+        # 週1回の分析が失敗しても、その日の記事は書く
+        return max(main(['--all'] + (['-v'] if args.verbose else [])), weekly_rc)
 
     if args.gsc_token or args.gsc_verify:
         from . import gsc_verify

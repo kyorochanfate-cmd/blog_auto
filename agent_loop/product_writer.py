@@ -110,7 +110,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 # 構成
 - intro: 導入 (200〜300字)。このテーマの商品を選ぶときに見るべき点を2〜3個
 - products: 各商品について
-  - short_name: Amazonで検索するときの短い商品名（メーカー名+シリーズ名/型番。商品名に実際に含まれる語だけで作る）
+  - short_name: 比較表に載せる短い商品名（メーカー名+シリーズ名/型番。商品名に実際に含まれる語だけで作る）
   - heading: 小見出し（例: 「軽さ重視なら：〇〇」）
   - body: 紹介文 (300〜500字)。特徴、向いている人、気になる点を1つ
 - conclusion: まとめ (150〜250字)。どんな人にどれが合うか
@@ -161,7 +161,46 @@ def _filter_on_theme(theme: dict, products: list[dict]) -> list[dict]:
     return [products[i - 1] for i in dict.fromkeys(idx)]
 
 
-def _pick_themes(used: list[str], month: int, k: int = 3,
+_VERIFY_PROMPT = """次の商品が「{theme}」の本体かどうかを、商品名と説明文から判断してください。
+付属品・交換部品・セット売りのおまけ・別の種類の商品（例: モバイルバッテリー機能付きのカイロ）は「いいえ」。
+少しでも迷うものも「いいえ」にしてください。
+
+{items}
+
+出力 (JSONのみ): {{"results": [{{"index": 番号, "what": "この商品は何か (10字以内)", "is_theme": true/false}}, ...]}}
+"""
+
+
+def _verify_on_theme(theme: dict, products: list[dict]) -> list[dict]:
+    """2回目の確認。商品名だけで選んだ _filter_on_theme の結果を、説明文も見て確かめ直す。
+    両方で「テーマの商品そのもの」とされたものだけを記事に載せる。"""
+    if not products:
+        return []
+    client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
+    items = '\n\n'.join(f'{i}. 商品名: {p["name"][:120]}\n説明文: {p["caption"][:300]}'
+                         for i, p in enumerate(products, 1))
+    prompt = (_VERIFY_PROMPT.replace('{theme}', theme['name'])
+              .replace('{{', '{').replace('}}', '}').replace('{items}', items))
+    try:
+        resp = client.models.generate_content(model=model, contents=prompt)
+        results = json.loads(_strip_fences(resp.text or '{}')).get('results') or []
+    except Exception as e:
+        log.warning('theme verify failed: %s', e)
+        return []
+    ok = set()
+    for res in results:
+        i = res.get('index')
+        if str(i).isdigit() and 1 <= int(i) <= len(products):
+            if res.get('is_theme') is True:
+                ok.add(int(i))
+            else:
+                log.info('theme "%s": excluded "%s" (%s)', theme['kw'],
+                         products[int(i) - 1]['name'][:40], res.get('what', ''))
+    return [p for i, p in enumerate(products, 1) if i in ok]
+
+
+def _pick_themes(used: list[str], month: int, k: int = 5,
                  weights: dict[str, float] | None = None) -> list[dict]:
     """今の季節に合い、直近で使っていないテーマを k 個選ぶ。
 
@@ -232,8 +271,8 @@ def _strip_fences(s: str) -> str:
 
 
 def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
-    """紹介文を書く。記事本文は上位モデル (GEMINI_WRITER_MODEL) で書き、
-    使えない時 (課金が無効・上限など) は GEMINI_MODEL で書く。"""
+    """紹介文を書く。普段は GEMINI_MODEL (無料枠の Flash)。
+    GEMINI_WRITER_MODEL を設定した時だけ本文をそのモデルで書き、使えなければ GEMINI_MODEL で書く。"""
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
     # 商品説明文に { } が入ることがあるので str.format は使わない
     prompt = (_PROMPT.replace('{theme}', theme['name'])
@@ -257,7 +296,7 @@ def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
 
 
 def _short_name(candidate: str, product_name: str) -> str:
-    """Amazon検索用の短い名前。商品名に無い語が混ざっていたら商品名から作り直す。"""
+    """比較表・カード用の短い名前。商品名に無い語が混ざっていたら商品名から作り直す。"""
     name_n = _nfkc(product_name).lower()
     words = [w for w in re.split(r'\s+', _nfkc(candidate).strip()) if w]
     if words and all(w.lower() in name_n for w in words):
@@ -287,7 +326,8 @@ def _all_text(art: dict) -> str:
 
 def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> str:
     by_index = {int(p.get('index', 0)): p for p in art.get('products', [])}
-    lines = ['※本記事にはアフィリエイト広告（楽天市場・Amazon）が含まれます。', '',
+    shops = '楽天市場・Amazon' if (amazon_tag or '').strip() else '楽天市場'
+    lines = [f'※本記事にはアフィリエイト広告（{shops}）が含まれます。', '',
              art.get('intro', '').strip(), '']
     # 比較表は Gemini ではなくデータから作る (数字の書き間違いを防ぐ)
     lines += ['## 比較表', '', '| 商品 | 価格（楽天） | レビュー |', '|---|---|---|']
@@ -319,7 +359,8 @@ def run() -> str | None:
 
     from .performance import load_theme_weights
     for theme in _pick_themes(used, now.month, weights=load_theme_weights()):
-        products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:3]
+        products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
+        products = _verify_on_theme(theme, products)[:3]
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))
             continue
