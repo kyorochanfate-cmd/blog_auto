@@ -397,9 +397,13 @@ def build_card_html(keyword, product, amazon_tag=''):
 
     # スマホ対応用に「親カード」「ボタン群」だけ非常にシンプルな構造に
     # → スマホは画面幅 360〜480px 想定で、画像160pxとボタンが横並びでも収まる
+    # 週1回のリンク点検で使う商品番号 (画面には出ない)
+    code = (product.get('item_code') or '').strip()
+    code_html = f'  <!-- rakuten-item:{_html_escape(code)} -->\n' if code else ''
     return (
         f'<div style="{s_card}">\n'
-        f'  {img_html}\n'
+        + code_html
+        + f'  {img_html}\n'
         f'  <div style="{s_info}">\n'
         f'    <h3 style="{s_name}">{_html_escape(display_name)}</h3>\n'
         + (f'    <p style="{s_brand}">{_html_escape(brand)}</p>\n' if brand else '')
@@ -535,33 +539,33 @@ def replace_placeholders(markdown_body, blog):
 
 # ──────────────── 公開済み記事の商品リンク点検 ────────────────
 
-def item_code_from_url(url):
-    """楽天の商品URL / アフィリエイトURL から itemCode ('shop:item') を取り出す。無ければ ''。"""
+def item_shop_slug(url):
+    """楽天の商品URL / アフィリエイトURL から (ショップ名, 商品URLの末尾) を取り出す。無ければ None。
+    注意: URL の末尾は itemCode ではない (itemCode は 'shop:10000108' のような番号)。"""
     from urllib.parse import parse_qs, unquote, urlparse
     u = urlparse(url or '')
     if u.netloc.endswith('afl.rakuten.co.jp'):
         pc = parse_qs(u.query).get('pc', [''])[0]
         u = urlparse(unquote(pc))
     if u.netloc != 'item.rakuten.co.jp':
-        return ''
+        return None
     parts = [x for x in u.path.split('/') if x]
-    return f'{parts[0]}:{parts[1]}' if len(parts) >= 2 else ''
+    return (parts[0], parts[1]) if len(parts) >= 2 else None
 
 
-def item_available(item_code, blog):
-    """楽天でその商品がまだ買えるか。True / False、API が使えない時は None (判断しない)。"""
+def _api_items(params, blog):
+    """楽天APIを叩いて Item のリスト。答えが得られなければ None。"""
     app_id = (blog.get('rakuten_app_id') or '').strip()
     access_key = (blog.get('rakuten_access_key') or '').strip()
-    if not (app_id and access_key and item_code):
+    if not (app_id and access_key):
         return None
     elapsed = time.time() - _last_call_ts[0]
     if elapsed < _MIN_INTERVAL:
         time.sleep(_MIN_INTERVAL - elapsed)
     try:
-        r = requests.get(_API_URL, params={
-            'format': 'json', 'itemCode': item_code, 'applicationId': app_id,
-            'accessKey': access_key, 'availability': 1, 'hits': 1,
-        }, headers={'Origin': _DEFAULT_ORIGIN}, timeout=12)
+        r = requests.get(_API_URL, params={'format': 'json', 'applicationId': app_id,
+                                           'accessKey': access_key, **params},
+                         headers={'Origin': _DEFAULT_ORIGIN}, timeout=12)
     except Exception as e:
         print(f'[product-search] item check error: {e}', flush=True)
         return None
@@ -570,7 +574,30 @@ def item_available(item_code, blog):
     if r.status_code != 200:
         print(f'[product-search] item check HTTP {r.status_code}: {r.text[:200]}', flush=True)
         return None
-    return bool(r.json().get('Items'))
+    return [w.get('Item') or {} for w in (r.json().get('Items') or [])]
+
+
+def item_status(blog, item_code='', shop='', slug='', name=''):
+    """楽天でその商品がまだ買えるか。True / False、確かめられない時は None (何もしない)。
+
+    - item_code (カードに埋め込んだ番号) があれば、それで直接調べる。
+      APIは答えたのに1件も無ければ、商品ページが削除されたとみなして False
+    - 無ければ (以前のカード)、ショップ内を商品名で検索し、同じ商品URLのものを探す。
+      見つからない時は判断できないので None
+    """
+    if item_code:
+        items = _api_items({'itemCode': item_code, 'availability': 0, 'hits': 1}, blog)
+        if items is None:
+            return None
+        return bool(items) and int(items[0].get('availability') or 0) == 1
+    kw = _sanitize_keyword(name)
+    if not (shop and slug and kw):
+        return None
+    items = _api_items({'shopCode': shop, 'keyword': kw, 'availability': 0, 'hits': 30}, blog)
+    for it in items or []:
+        if f'/{shop}/{slug}/' in (it.get('itemUrl') or ''):
+            return int(it.get('availability') or 0) == 1
+    return None
 
 
 def rakuten_search_affiliate_url(query, affiliate_id):

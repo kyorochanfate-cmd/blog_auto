@@ -308,13 +308,13 @@ _PROMO_RE = re.compile(r'(クーポン|楽天\d*位|ランキング|OFF|ポイ�
                        r'あす楽|レビュー|半額|期間|まで|即納|在庫|特典|プレゼント|当たる|エントリー|\d+%)', re.I)
 
 
-def clean_listing_name(product_name: str, max_words: int = 5) -> str:
+def clean_listing_name(product_name: str, max_words: int = 5, max_len: int = 60) -> str:
     """楽天の出品名から 【】「」★…★ の宣伝部分やセール文言を取り除いた短い名前。"""
     t = _nfkc(product_name)
     t = re.sub(r'[【\[「『（(<＜].*?[】\]」』）)>＞]', ' ', t)
-    t = re.sub(r'[★☆◆■●＼／\\/!！]+', ' ', t)
+    t = re.sub(r'[★☆◆■●＼／!！]+', ' ', t)  # 半角の / は 1050MB/s などに使うので残す
     words = [w for w in t.split() if not _PROMO_RE.search(w)]
-    return ' '.join(words[:max_words])[:60] or _nfkc(product_name)[:40]
+    return ' '.join(words[:max_words])[:max_len] or _nfkc(product_name)[:40]
 
 
 def _all_text(art: dict) -> str:
@@ -340,7 +340,10 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
         sec = by_index.get(i, {})
         short = _short_name(sec.get('short_name', ''), p['name'])
         lines += [f'## {sec.get("heading") or short}', '', sec.get('body', '').strip(), '',
-                  product_search.build_card_html(short, p, amazon_tag=amazon_tag), '']
+                  # カードの商品名は、クーポン・ポイント・期限などの宣伝文句を除いたもの (すぐ古くなるため)
+                  product_search.build_card_html(
+                      short, {**p, 'name': clean_listing_name(p['name'], max_words=10, max_len=80)},
+                      amazon_tag=amazon_tag), '']
     lines += ['## まとめ', '', art.get('conclusion', '').strip(), '']
     faq = art.get('faq') or []
     if faq:

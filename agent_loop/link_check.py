@@ -8,7 +8,7 @@
 (本文と違う商品を載せると、リンクがずれる問題がまた起きる)。
 
 安全のため:
-  - 楽天APIが答えない時 (None) は何もしない
+  - 楽天APIが答えない時・商品を特定できない時 (None) は何もしない
   - 1回の点検で、調べた商品の半分以上が「販売終了」になったら、
     API 側の異常とみなして記事を書き換えない
 """
@@ -29,6 +29,7 @@ log = logging.getLogger(__name__)
 _CARD_RE = re.compile(r'<div style="display:flex;align-items:center;gap:16px;.*?</div>\s*</div>\s*</div>', re.S)
 _RAKUTEN_HREF_RE = re.compile(r'href="(https://hb\.afl\.rakuten\.co\.jp/[^"]+|https://item\.rakuten\.co\.jp/[^"]+)"')
 _NAME_RE = re.compile(r'<h3[^>]*>(.*?)</h3>', re.S)
+_CODE_RE = re.compile(r'<!-- rakuten-item:([^ ]+) -->')
 _PRICE_RE = re.compile(r'<p style="[^"]*">楽天市場価格: ¥[\d,]+</p>')
 MAX_ITEMS_PER_RUN = 300
 
@@ -67,18 +68,24 @@ def run(dry_run: bool = False) -> list[str]:
         cards = []
         for card in _CARD_RE.findall(content):
             h = _RAKUTEN_HREF_RE.search(card)
-            code = product_search.item_code_from_url(_unescape(h.group(1))) if h else ''
-            if code:
-                cards.append((card, code))
+            ss = product_search.item_shop_slug(_unescape(h.group(1))) if h else None
+            if not ss:
+                continue  # 検索リンクに直し済み、または楽天以外
+            c, n = _CODE_RE.search(card), _NAME_RE.search(card)
+            key = (c.group(1) if c else '', ss[0], ss[1], _unescape(n.group(1)) if n else '')
+            cards.append((card, key))
         if cards:
             pages.append((a['url'], edit, content, cards))
 
     # 2) 楽天で買えるか確かめる (同じ商品は1回だけ)
-    status: dict[str, bool | None] = {}
+    from .product_writer import clean_listing_name
+    status: dict[tuple, bool | None] = {}
     for _, _, _, cards in pages:
-        for _, code in cards:
-            if code not in status and len(status) < MAX_ITEMS_PER_RUN:
-                status[code] = product_search.item_available(code, blog)
+        for _, key in cards:
+            if key not in status and len(status) < MAX_ITEMS_PER_RUN:
+                code, shop, slug, name = key
+                status[key] = product_search.item_status(
+                    blog, item_code=code, shop=shop, slug=slug, name=clean_listing_name(name))
     known = [v for v in status.values() if v is not None]
     ended = [c for c, v in status.items() if v is False]
     if not known:
@@ -91,8 +98,8 @@ def run(dry_run: bool = False) -> list[str]:
     fixed_pages = 0
     for url, edit, content, cards in pages:
         new = content
-        for card, code in cards:
-            if status.get(code) is False:
+        for card, key in cards:
+            if status.get(key) is False:
                 new = new.replace(card, ended_card(card, aff))
         if new != content:
             fixed_pages += 1
