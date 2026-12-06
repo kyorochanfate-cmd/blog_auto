@@ -4,7 +4,7 @@ Gmail の SMTP を使う。アプリパスワード必須:
   https://myaccount.google.com/apppasswords
 
 環境変数:
-  NOTIFY_EMAIL              通知先 (例: kyorochan.fate@gmail.com)
+  NOTIFY_EMAIL              通知先 (例: you@example.com)
   NOTIFY_GMAIL_ADDRESS      送信元 Gmail アドレス
   NOTIFY_GMAIL_APP_PASSWORD 16桁アプリパスワード
 未設定なら通知はスキップ (ログに残るだけ)。
