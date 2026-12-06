@@ -108,11 +108,15 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 - 「おすすめです」「便利です」で終わらせず、どんな人・どんな場面に合うかを具体的に書く
 
 # 構成
-- intro: 導入 (200〜300字)。このテーマの商品を選ぶときに見るべき点を2〜3個
+- 読者の多くはスマホで読む。1段落は2〜3文 (120字以内) にし、段落の間は空行 (\n\n) で区切る
+- 価格・レビュー件数・評価は比較表と商品カードに載せるので、本文では繰り返さない
+- intro: 導入 (200〜300字、2段落)。このテーマの商品を選ぶときに見るべき点を2〜3個
 - products: 各商品について
   - short_name: 比較表に載せる短い商品名（メーカー名+シリーズ名/型番。商品名に実際に含まれる語だけで作る）
   - heading: 小見出し（例: 「軽さ重視なら：〇〇」）
-  - body: 紹介文 (300〜500字)。特徴、向いている人、気になる点を1つ
+  - body: 特徴の紹介 (200〜350字、2〜3段落)
+  - good_for: 向いている人・場面を2つ (各40字以内)
+  - caution: 気になる点を1つ (60字以内。商品データから言えることだけ)
 - conclusion: まとめ (150〜250字)。どんな人にどれが合うか
 - faq: よくある質問を2つ（答えは商品データから言えることだけ）
 - title: 記事タイトル（32字前後。「{theme}」を含める。誇張しない）
@@ -122,7 +126,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 {products}
 
 # 出力 (JSONのみ。コードフェンス不要)
-{{"title": "...", "description": "...", "intro": "...", "products": [{{"index": 1, "short_name": "...", "heading": "...", "body": "..."}}], "conclusion": "...", "faq": [{{"q": "...", "a": "..."}}]}}
+{{"title": "...", "description": "...", "intro": "...", "products": [{{"index": 1, "short_name": "...", "heading": "...", "body": "...", "good_for": ["...", "..."], "caution": "..."}}], "conclusion": "...", "faq": [{{"q": "...", "a": "..."}}]}}
 """
 
 
@@ -319,18 +323,55 @@ def clean_listing_name(product_name: str, max_words: int = 5, max_len: int = 60)
 
 def _all_text(art: dict) -> str:
     parts = [art.get('title', ''), art.get('intro', ''), art.get('conclusion', '')]
-    parts += [p.get('heading', '') + '\n' + p.get('body', '') for p in art.get('products', [])]
+    parts += ['\n'.join([p.get('heading', ''), p.get('body', ''), *(p.get('good_for') or []), p.get('caution', '')])
+              for p in art.get('products', [])]
     parts += [f.get('q', '') + '\n' + f.get('a', '') for f in art.get('faq', [])]
     return '\n'.join(parts)
+
+
+def _paragraphs(text: str) -> str:
+    """スマホで読みやすいよう、1行ずつの改行も段落 (空行) に直す。"""
+    parts = [p.strip() for p in re.split(r'\n+', (text or '').strip()) if p.strip()]
+    return '\n\n'.join(parts)
+
+
+# はてなブログのカテゴリー (記事に「商品比較」と、下のどれか1つを付ける)
+CATEGORY_GROUPS = {
+    '充電・電源': ['モバイルバッテリー', '大容量モバイルバッテリー', '65W USB-C充電器', '小型USB-C充電器',
+               '3in1ワイヤレス充電器', 'ポータブル電源'],
+    'イヤホン・スピーカー': ['ノイキャン付きワイヤレスイヤホン', 'オープンイヤー型イヤホン', '骨伝導イヤホン',
+                     'ネックスピーカー', '防水Bluetoothスピーカー'],
+    'スマートデバイス': ['スマートウォッチ', '紛失防止タグ', 'スマートプラグ', 'スマートリモコン', 'スマホ連携の体組成計'],
+    'パソコン・デスク周り': ['モニターライト', 'LEDデスクライト', 'ノートパソコンスタンド', 'モニターアーム',
+                     '静音ワイヤレスマウス', 'ワイヤレスキーボード', 'USB-Cハブ', 'ポータブルSSD', 'Webカメラ'],
+    '掃除・家事': ['ロボット掃除機', '軽量コードレス掃除機', 'ハンディクリーナー', 'ハンディスチーマー', '布団乾燥機'],
+    '美容・健康': ['電動歯ブラシ', '口腔洗浄器', '電動シェーバー', '速乾ヘアドライヤー', 'マッサージガン', 'アイマッサージャー'],
+    'キッチン': ['キッチンスケール', '温度調節つき電気ケトル', 'ホットサンドメーカー', 'ブレンダー'],
+    '季節家電': ['ネッククーラー', 'ハンディファン', 'サーキュレーター', '加湿器', '電気毛布', '電気ひざ掛け',
+             '小型セラミックヒーター', '充電式カイロ'],
+    '車・アウトドア・DIY': ['前後2カメラのドライブレコーダー', 'スマホ車載ホルダー', '充電式LEDランタン', '電動ドライバー'],
+}
+
+
+def categories_for(article_id: str) -> list[str]:
+    """③の記事ID (…-p:テーマのキーワード) から、はてなブログのカテゴリーを決める。"""
+    if 'p:' not in (article_id or ''):
+        return []
+    kw = article_id.split('p:', 1)[1]
+    theme = next((t for t in THEMES if t['kw'] == kw), None)
+    if not theme:
+        return ['商品比較']
+    group = next((g for g, names in CATEGORY_GROUPS.items() if theme['name'] in names), '')
+    return ['商品比較'] + ([group] if group else [])
 
 
 def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> str:
     by_index = {int(p.get('index', 0)): p for p in art.get('products', [])}
     shops = '楽天市場・Amazon' if (amazon_tag or '').strip() else '楽天市場'
     lines = [f'※本記事にはアフィリエイト広告（{shops}）が含まれます。', '',
-             art.get('intro', '').strip(), '']
+             _paragraphs(art.get('intro', '')), '']
     # 比較表は Gemini ではなくデータから作る (数字の書き間違いを防ぐ)
-    lines += ['## 比較表', '', '| 商品 | 価格（楽天） | レビュー |', '|---|---|---|']
+    lines += ['## 比較表', '', '| 商品 | 価格 | レビュー |', '|---|---|---|']
     for i, p in enumerate(products, 1):
         sec = by_index.get(i, {})
         label = _short_name(sec.get('short_name', ''), p['name'])
@@ -339,12 +380,18 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
     for i, p in enumerate(products, 1):
         sec = by_index.get(i, {})
         short = _short_name(sec.get('short_name', ''), p['name'])
-        lines += [f'## {sec.get("heading") or short}', '', sec.get('body', '').strip(), '',
+        lines += [f'## {sec.get("heading") or short}', '', _paragraphs(sec.get('body', '')), '']
+        good = [g.strip() for g in (sec.get('good_for') or []) if str(g).strip()]
+        if good:
+            lines += ['**こんな人に向いています**', ''] + [f'- {g}' for g in good] + ['']
+        if (sec.get('caution') or '').strip():
+            lines += [f'**気になる点**：{sec["caution"].strip()}', '']
+        lines += [
                   # カードの商品名は、クーポン・ポイント・期限などの宣伝文句を除いたもの (すぐ古くなるため)
                   product_search.build_card_html(
                       short, {**p, 'name': clean_listing_name(p['name'], max_words=10, max_len=80)},
                       amazon_tag=amazon_tag), '']
-    lines += ['## まとめ', '', art.get('conclusion', '').strip(), '']
+    lines += ['## まとめ', '', _paragraphs(art.get('conclusion', '')), '']
     faq = art.get('faq') or []
     if faq:
         lines += ['## よくある質問', '']

@@ -52,6 +52,21 @@ def set_title(edit_url: str, new_title: str) -> str:
     return old
 
 
+def entries_without_category(public_urls: set[str]) -> dict[str, str]:
+    """カテゴリーが1つも付いていない記事: 公開URL → 編集URL。"""
+    user, blog, auth = _auth()
+    return {e['alternate']: e['edit'] for e in _entries(user, blog, auth)
+            if e['alternate'] in public_urls and e['edit'] and not e.get('categories')}
+
+
+def add_categories(edit_url: str, categories: list[str]) -> None:
+    """カテゴリーを付けて保存する (本文・公開日時はそのまま)。"""
+    root = _get(edit_url)
+    for c in categories:
+        ET.SubElement(root, f'{{{NS["a"]}}}category', term=c)
+    _put(edit_url, root)
+
+
 def get_content(edit_url: str) -> str:
     """記事本文 (はてなに送った Markdown/HTML そのもの)。"""
     return _get(edit_url).findtext('a:content', default='', namespaces=NS)

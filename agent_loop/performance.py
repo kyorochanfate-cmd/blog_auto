@@ -320,6 +320,19 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
         log.warning('link check failed: %s', e)
         actions.append(f'商品リンク点検: 失敗 ({str(e)[:60]})')
 
+    # 4b) カテゴリーが付いていない商品紹介記事に付ける (2026年12月6日より前に公開した分)
+    try:
+        cats = {a['url']: product_writer.categories_for(a['id']) for a in sheets.list_posted_articles()}
+        cats = {u: c for u, c in cats.items() if c}
+        missing = hatena_edit.entries_without_category(set(cats)) if cats else {}
+        for url, edit_url in missing.items():
+            if not dry_run:
+                hatena_edit.add_categories(edit_url, cats[url])
+        if missing:
+            actions.append(f'カテゴリー追加: {len(missing)}記事')
+    except Exception as e:
+        log.warning('category backfill failed: %s', e)
+
     # 5) Amazon アソシエイトを登録し直す時期か (楽天リンクが月30回以上押されるようになったら)
     rakuten_clicks = sum(a.get('rakuten_clicks', 0) for a in articles)
     if not os.environ.get('AMAZON_AFFILIATE_TAG', '').strip() and rakuten_clicks >= AMAZON_REJOIN_CLICKS:

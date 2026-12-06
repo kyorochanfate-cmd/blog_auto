@@ -39,6 +39,7 @@ def _entries(user: str, blog: str, auth) -> list[dict]:
                 'draft': draft == 'yes',
                 'edit': links.get('edit'),
                 'alternate': links.get('alternate'),
+                'categories': [c.get('term') for c in e.findall('a:category', NS)],
             })
         nxt = next((l.get('href') for l in root.findall('a:link', NS) if l.get('rel') == 'next'), None)
         if not nxt:

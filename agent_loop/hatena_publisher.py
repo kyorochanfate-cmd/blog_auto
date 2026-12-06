@@ -16,7 +16,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 import markdown as md_lib
 import requests
@@ -73,17 +73,18 @@ def _convert_product_cards(body_md: str) -> str:
         return body_md
 
 
-def _build_entry_xml(title: str, body_md: str, draft: bool) -> bytes:
+def _build_entry_xml(title: str, body_md: str, draft: bool, categories: list[str] | None = None) -> bytes:
     body_md = image_inserter.insert_official_images(body_md)
     body_md = _convert_product_cards(body_md)
     html = md_lib.markdown(body_md, extensions=['fenced_code', 'tables'])
     draft_flag = 'yes' if draft else 'no'
+    cats_xml = ''.join(f'  <category term={quoteattr(c)} />\n' for c in categories or [])
     xml = f"""<?xml version="1.0" encoding="utf-8"?>
 <entry xmlns="http://www.w3.org/2005/Atom"
        xmlns:app="http://www.w3.org/2007/app">
   <title>{escape(title)}</title>
   <content type="text/html">{escape(html)}</content>
-  <app:control>
+{cats_xml}  <app:control>
     <app:draft>{draft_flag}</app:draft>
   </app:control>
 </entry>
@@ -96,14 +97,14 @@ _EDIT_LINK_RE = re.compile(
 )
 
 
-def _post_entry(title: str, body_md: str) -> str:
+def _post_entry(title: str, body_md: str, categories: list[str] | None = None) -> str:
     user = os.environ['HATENA_USER_ID']
     blog = os.environ['HATENA_BLOG_ID']
     api_key = os.environ['HATENA_API_KEY']
     draft = os.environ.get('HATENA_DRAFT', '0') == '1'
 
     url = ATOM_ENDPOINT.format(user=user, blog=blog)
-    body = _build_entry_xml(title, body_md, draft)
+    body = _build_entry_xml(title, body_md, draft, categories)
     resp = requests.post(
         url,
         data=body,
@@ -134,7 +135,8 @@ def run() -> tuple[int, int]:
             log.info('Skipped stale row=%d title=%s', art.row, art.title)
             continue
         try:
-            hatena_url = _post_entry(art.title, art.body_md)
+            from .product_writer import categories_for
+            hatena_url = _post_entry(art.title, art.body_md, categories_for(art.id))
             ts = datetime.now(timezone.utc).isoformat(timespec='seconds')
             sheets.mark_posted(art.row, hatena_url, ts)
             if hatena_url:
