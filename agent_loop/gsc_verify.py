@@ -12,14 +12,13 @@ Search Console の画面からサービスアカウントをユーザー追加�
 
 前提: GCP プロジェクトで siteverification.googleapis.com と
       searchconsole.googleapis.com が有効になっていること。
-環境変数: GSC_SITE_URL (例 https://tako-karamaru.hatenablog.com/), GOOGLE_APPLICATION_CREDENTIALS
+環境変数: GSC_SITE_URL (例 https://tako-karamaru.hatenablog.com/)、認証は gauth.credentials()
 """
 
 from __future__ import annotations
 
 import os
 
-from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
 SCOPES = [
@@ -29,8 +28,8 @@ SCOPES = [
 
 
 def _creds():
-    return service_account.Credentials.from_service_account_file(
-        os.environ['GOOGLE_APPLICATION_CREDENTIALS'], scopes=SCOPES)
+    from .gauth import credentials
+    return credentials(SCOPES)
 
 
 def _site() -> dict:

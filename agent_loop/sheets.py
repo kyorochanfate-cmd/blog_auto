@@ -14,7 +14,6 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
-from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
 SCOPES = ['https://www.googleapis.com/auth/spreadsheets']
@@ -47,9 +46,8 @@ class QueuedArticle:
 
 
 def _service():
-    creds_path = os.environ['GOOGLE_APPLICATION_CREDENTIALS']
-    creds = service_account.Credentials.from_service_account_file(creds_path, scopes=SCOPES)
-    return build('sheets', 'v4', credentials=creds, cache_discovery=False)
+    from .gauth import credentials
+    return build('sheets', 'v4', credentials=credentials(SCOPES), cache_discovery=False)
 
 
 def _spreadsheet_id() -> str:

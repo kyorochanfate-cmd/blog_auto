@@ -2,7 +2,7 @@
 
 1. 記事ごとに直近28日の数値を集める
    - Search Console: 検索表示回数・クリック数・平均掲載順位
-   - GA4: PV・平均滞在時間・商品リンク (楽天/Amazon) のクリック数
+   - GA4: PV・平均滞在時間・商品リンク (楽天/Amazon 別) のクリック数
 2. 記事ごとに「どこで詰まっているか」を判定する
    ①検索にほぼ出ていない ②出ているがクリックされない ③読まれてもすぐ帰られる
    ④読まれても商品リンクが押されない
@@ -10,7 +10,9 @@
    - テーマの選ばれやすさを、成績の良いテーマが選ばれやすいように調整 (⑦テーマ評価)
    - ②の記事のうち表示の多いものは、検索された言葉を踏まえてタイトルを書き直す
      (週2本まで。4週間後に判定し、クリック率が下がっていたら元に戻す)
-4. ⑥週報 と ⑨改善ログ に結果を残す
+4. 販売終了した商品のリンクを、同じ商品名の楽天検索リンクに直す (link_check)
+5. 楽天リンクが月30回以上押されるようになったら、Amazon の再登録を週報で知らせる
+6. ⑥週報 と ⑨改善ログ に結果を残す
 
 判定・スコア計算は純粋関数にしてあり、データ取得とは分けている。
 """
@@ -43,6 +45,7 @@ TITLE_MIN_IMPRESSIONS = 100
 TITLE_REWRITES_PER_WEEK = 2
 TITLE_EVAL_DAYS = 28
 TITLE_COOLDOWN_DAYS = 56
+AMAZON_REJOIN_CLICKS = 30   # 楽天リンクが28日でこれだけ押されたら、Amazon を再登録する目安
 
 STAGE_NAMES = {
     'no_search': '①検索で上位に出ていない',
@@ -133,10 +136,8 @@ def _range(today: date, offset_days: int = 3) -> tuple[str, str]:
 def fetch_gsc(today: date) -> tuple[dict[str, dict], dict[str, list[str]]]:
     """ページごとの {impressions, clicks, position} と、ページごとの上位検索語。"""
     from googleapiclient.discovery import build
-    from google.oauth2 import service_account
-    creds = service_account.Credentials.from_service_account_file(
-        os.environ['GOOGLE_APPLICATION_CREDENTIALS'],
-        scopes=['https://www.googleapis.com/auth/webmasters.readonly'])
+    from .gauth import credentials
+    creds = credentials(['https://www.googleapis.com/auth/webmasters.readonly'])
     svc = build('searchconsole', 'v1', credentials=creds, cache_discovery=False)
     site = os.environ['GSC_SITE_URL']
     start, end = _range(today)
@@ -164,7 +165,8 @@ def fetch_ga4(today: date) -> dict[str, dict]:
     client = BetaAnalyticsDataClient()
     prop = f'properties/{os.environ["GA4_PROPERTY_ID"]}'
     start, end = _range(today, offset_days=1)
-    out: dict[str, dict] = defaultdict(lambda: {'pv': 0, 'engagement_sec': 0.0, 'link_clicks': 0})
+    out: dict[str, dict] = defaultdict(lambda: {'pv': 0, 'engagement_sec': 0.0, 'link_clicks': 0,
+                                                'rakuten_clicks': 0, 'amazon_clicks': 0})
     resp = client.run_report(RunReportRequest(
         property=prop, date_ranges=[DateRange(start_date=start, end_date=end)],
         dimensions=[Dimension(name='pagePath')],
@@ -185,8 +187,11 @@ def fetch_ga4(today: date) -> dict[str, dict]:
         limit=10000))
     for r in resp.rows:
         p, domain = (d.value for d in r.dimension_values)
-        if 'rakuten' in domain or 'amazon' in domain:
-            out[p]['link_clicks'] += int(r.metric_values[0].value or 0)
+        n = int(r.metric_values[0].value or 0)
+        for shop in ('rakuten', 'amazon'):
+            if shop in domain:
+                out[p][f'{shop}_clicks'] += n
+                out[p]['link_clicks'] += n
     return dict(out)
 
 
@@ -307,7 +312,20 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
                     'testing', '', '']])
             actions.append(f'タイトル書き直し: {a["title"][:20]}… → {new[:20]}…')
 
-    # 4) 週報
+    # 4) 販売終了した商品のリンクを直す
+    try:
+        from . import link_check
+        actions += link_check.run(dry_run=dry_run)
+    except Exception as e:
+        log.warning('link check failed: %s', e)
+        actions.append(f'商品リンク点検: 失敗 ({str(e)[:60]})')
+
+    # 5) Amazon アソシエイトを登録し直す時期か (楽天リンクが月30回以上押されるようになったら)
+    rakuten_clicks = sum(a.get('rakuten_clicks', 0) for a in articles)
+    if not os.environ.get('AMAZON_AFFILIATE_TAG', '').strip() and rakuten_clicks >= AMAZON_REJOIN_CLICKS:
+        actions.append(f'★Amazon アソシエイトを再登録する時期です (楽天リンクのクリック 28日で{rakuten_clicks}回)')
+
+    # 6) 週報
     counts = defaultdict(int)
     for a in articles:
         counts[a['stage']] += 1

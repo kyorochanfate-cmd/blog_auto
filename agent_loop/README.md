@@ -45,10 +45,10 @@ HATENA_DRAFT=0                       # 1 で下書き保存
 
 # Gemini (整形サマリ用)
 GEMINI_API_KEY=...
-GEMINI_MODEL=gemini-3.1-flash-lite-preview
+GEMINI_MODEL=gemini-3.8-flash
 
 # Sheets / GA4
-GOOGLE_APPLICATION_CREDENTIALS=google_creds.json
+GOOGLE_APPLICATION_CREDENTIALS=google_creds.json   # Cloud Run では不要 (ジョブのサービスアカウントを使う)
 SPREADSHEET_ID=your_spreadsheet_id
 GA4_PROPERTY_ID=123456789
 GA4_LOOKBACK_DAYS=7
@@ -66,11 +66,29 @@ python -m agent_loop.main --publish       # D: シートから Hatena 投稿
 python -m agent_loop.main --all           # A → D を一気に
 ```
 
-## GitHub Actions による定期実行（無料枠）
+## 定期実行: Google Cloud (Cloud Run ジョブ + Cloud Scheduler)
 
-`.github/workflows/agent-loop.yml` 参照。
-secrets に `.env` の中身（GEMINI_API_KEY / HATENA_*  / SPREADSHEET_ID / GA4_PROPERTY_ID / GCP_SA_KEY）を登録すれば、
-朝晩で `--fetch-data` / `--publish` を分けて回せる。
+2026年12月から、GitHub Actions の定期実行は止めて Google Cloud で動かしている (GitHub の定期実行は数時間遅れたり、作られなかったりしたため)。
+
+- Cloud Scheduler が毎朝 07:00 JST に Cloud Run ジョブ `agent-loop` を起動し、`--scheduled` を実行する
+  - 月曜は先に `--weekly-review`、そのあと毎日 `--all`
+- 鍵 (Gemini・はてな・楽天) は Secret Manager。Google のサービス (Sheets / GA4 / Search Console) には、ジョブのサービスアカウント `agent-loop-sa` として接続する (鍵ファイル不要。`gauth.py`)
+- `--max-retries=0`: 失敗しても再実行しない (同じ日に2本投稿しないため)
+- 無料枠に収まる見込み (1日数分しか動かない)
+
+設定 (Cloud Shell で一度だけ。何度実行しても大丈夫):
+
+```
+git clone https://github.com/kyorochanfate-cmd/blog_auto && cd blog_auto
+SPREADSHEET_ID=... GA4_PROPERTY_ID=... HATENA_USER_ID=... HATENA_BLOG_ID=... GSC_SITE_URL=... \
+  bash deploy/setup_cloud_run.sh
+```
+
+プログラムを直した後は、Cloud Shell で `git pull` してから同じコマンドをもう一度実行すると反映される。
+
+1回だけ動かす: `bash deploy/run_once.sh all` (モードは all / weekly-review / gsc-token / gsc-verify / cleanup-drafts など)。
+
+`.github/workflows/agent-loop.yml` は手動で動かす予備としてだけ残している。
 
 ## 2026年12月〜: 商品紹介記事への切り替え
 
@@ -83,10 +101,11 @@ secrets に `.env` の中身（GEMINI_API_KEY / HATENA_*  / SPREADSHEET_ID / GA4
 5. 各商品の紹介文の直後に、その商品そのもののカード (楽天アフィリエイトリンク + Amazon検索リンク) を置く
 6. 3日以上前に作られて残っていた投稿待ち記事は公開しない
 
-- モデル: 記事本文は GEMINI_WRITER_MODEL (gemini-4-neon、Google AI Pro の毎月10ドルのクレジットで賄う想定)、それ以外は GEMINI_MODEL (gemini-3.8-flash、無料枠)。上位モデルが使えない時は自動で Flash で書く
-- 公開/下書き: 既定は公開。下書き止めに戻すなら Actions の Variables に `HATENA_DRAFT=1`
-- 過去の下書きの削除: Actions で mode=`cleanup-drafts` を実行すると対象一覧だけ表示。`confirm_delete=yes` で実際に削除 (③で status=posted のもの = このシステムが送った下書きだけが対象)
-- 定期実行の自動停止対策: 最後のコミットから45日たつと空コミットを1つ入れる
+- 商品の選別は2段階: 商品名で選び (`_filter_on_theme`)、説明文も見て確かめ直す (`_verify_on_theme`)。両方で「テーマの商品そのもの」とされたものだけ載せる
+- モデル: すべて GEMINI_MODEL (gemini-3.8-flash、無料枠)。GEMINI_WRITER_MODEL を設定した時だけ本文をそのモデルで書く
+- リンク: 楽天のみ。Amazon アソシエイトは売上不足で停止中のため、AMAZON_AFFILIATE_TAG が空の時は Amazon ボタンを出さない。再登録したら `AMAZON_AFFILIATE_TAG=xxx-22` を付けて setup をもう一度実行すれば戻る
+- 公開/下書き: 既定は公開。下書き止めにするなら setup を `HATENA_DRAFT=1` を付けて実行し直す
+- 過去の下書きの削除: `bash deploy/run_once.sh cleanup-drafts` で対象一覧だけ表示。`CONFIRM=1` を付けると実際に削除 (③で status=posted のもの = このシステムが送った下書きだけが対象)
 
 ## 週1回の分析と改善 (`--weekly-review`、毎週月曜 06:30 JST)
 
@@ -102,11 +121,12 @@ secrets に `.env` の中身（GEMINI_API_KEY / HATENA_*  / SPREADSHEET_ID / GA4
 - 公開から21日未満の記事は判定しない。判定できる記事15本・PV300に届くまでテーマ調整はしない
 - テーマの重みは 0.3〜3.0 倍。3回に1回は重みを無視して選び、新しいテーマも試し続ける
 - 結果は ⑥週報・⑦テーマ評価・⑨改善ログ に残る。売上は ⑧売上 に月1回手入力 (自動取得できないため)
+- 商品リンクの点検 (`link_check.py`): 公開済み記事の楽天リンクがまだ買えるかを確かめ、販売終了なら同じ商品名の楽天検索リンクに直す (別の商品には差し替えない。本文とずれるため)。調べた商品の半分以上が販売終了と出た週は、楽天側の異常とみなして書き換えない
+- 楽天リンクのクリックが28日で30回を超えたら、週報に「Amazon アソシエイトを再登録する時期です」と出す
 
 ### Search Console の接続 (一度だけ)
 
 サービスアカウントを画面からユーザー追加すると弾かれるので、サービスアカウント自身が所有権を確認する。
 
-1. Cloud Shell: `gcloud services enable siteverification.googleapis.com searchconsole.googleapis.com --project=blog-auto-tool-87676`
-2. Actions で mode=`gsc-token` を実行 → ログに出た `<meta>` タグを、はてなブログの 設定 → 詳細設定 → 「headに要素を追加」に貼る
-3. Actions で mode=`gsc-verify` を実行
+1. Cloud Shell: `bash deploy/run_once.sh gsc-token` → 出てきた `<meta>` タグを、はてなブログの 設定 → 詳細設定 → 「headに要素を追加」に貼る
+2. Cloud Shell: `bash deploy/run_once.sh gsc-verify`

@@ -1,4 +1,4 @@
-"""公開済み記事のタイトルを AtomPub で書き換える (本文はそのまま)。"""
+"""公開済み記事のタイトル・本文を AtomPub で書き換える。公開日時は変えない。"""
 
 from __future__ import annotations
 
@@ -26,18 +26,39 @@ def find_edit_urls(public_urls: set[str]) -> dict[str, str]:
             if e['alternate'] in public_urls and e['edit']}
 
 
-def set_title(edit_url: str, new_title: str) -> str:
-    """タイトルだけ変えて保存し、変更前のタイトルを返す。"""
+def _get(edit_url: str):
     _, _, auth = _auth()
     r = requests.get(edit_url, auth=auth, timeout=60)
     r.raise_for_status()
-    root = ET.fromstring(r.content)
-    title_el = root.find('a:title', NS)
-    old = title_el.text or ''
-    title_el.text = new_title
+    return ET.fromstring(r.content)
+
+
+def _put(edit_url: str, root) -> None:
+    _, _, auth = _auth()
     # <updated> は元の値のまま送るので、公開日時は変わらない
     body = ET.tostring(root, encoding='utf-8', xml_declaration=True)
     r = requests.put(edit_url, data=body, auth=auth, timeout=60,
                      headers={'Content-Type': 'application/atom+xml; charset=utf-8'})
     r.raise_for_status()
+
+
+def set_title(edit_url: str, new_title: str) -> str:
+    """タイトルだけ変えて保存し、変更前のタイトルを返す。"""
+    root = _get(edit_url)
+    title_el = root.find('a:title', NS)
+    old = title_el.text or ''
+    title_el.text = new_title
+    _put(edit_url, root)
     return old
+
+
+def get_content(edit_url: str) -> str:
+    """記事本文 (はてなに送った Markdown/HTML そのもの)。"""
+    return _get(edit_url).findtext('a:content', default='', namespaces=NS)
+
+
+def set_content(edit_url: str, new_content: str) -> None:
+    """本文だけ差し替えて保存する。"""
+    root = _get(edit_url)
+    root.find('a:content', NS).text = new_content
+    _put(edit_url, root)
