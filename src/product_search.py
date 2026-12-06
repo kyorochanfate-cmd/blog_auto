@@ -356,33 +356,35 @@ def build_card_html(keyword, product, amazon_tag=''):
     brand = product.get('shop', '')[:30]
 
     # ===== インラインスタイル定義 =====
+    # スマホ (幅360〜430px) を基準にした作り。画像は小さめにして横に並べ、
+    # ボタンはカードの幅いっぱいにする。画面が狭すぎる時は flex-wrap で縦に並ぶ。
+    # 商品名は見出し (h3) にしない: 記事の見出し構成を乱さず、テーマの見出しCSSにも影響されない
     s_card = (
-        'display:flex;align-items:center;gap:16px;'
-        'margin:24px 0;padding:16px;'
+        'display:flex;flex-wrap:wrap;align-items:center;gap:12px;'
+        'margin:24px 0;padding:14px;'
         'border:1px solid #e0e0e0;border-radius:12px;'
-        'background:#fff;'
-        'box-shadow:0 2px 8px rgba(0,0,0,0.04);'
-        'box-sizing:border-box;'
+        'background:#fff;box-sizing:border-box;'
     )
     s_img = (
-        'width:160px;height:160px;'
-        'object-fit:contain;flex-shrink:0;'
+        'width:96px;height:96px;flex:0 0 96px;'
+        'object-fit:contain;'
         'background:#f8f8f8;border-radius:8px;'
-        'border:none;'
+        'border:none;margin:0;'
     )
-    s_info = 'flex:1;min-width:0;'
+    s_info = 'flex:1 1 170px;min-width:0;'
     s_name = (
-        'font-size:16px;font-weight:700;line-height:1.4;'
-        'margin:0 0 6px 0;color:#222;'
+        'font-weight:700;font-size:15px;line-height:1.45;'
+        'margin:0 0 4px 0;color:#222;'
+        'display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;'
     )
-    s_brand = 'font-size:12px;color:#888;margin:0 0 6px 0;'
-    s_price = 'font-size:18px;font-weight:700;color:#d32f2f;margin:0 0 12px 0;'
-    s_btns = 'display:flex;gap:8px;flex-wrap:wrap;'
+    s_brand = 'font-size:12px;color:#888;margin:0 0 4px 0;'
+    s_price = 'font-size:16px;font-weight:700;color:#d32f2f;margin:0;'
+    s_btns = 'display:flex;gap:8px;flex-wrap:wrap;flex:1 1 100%;'
     s_btn_base = (
-        'display:inline-block;padding:10px 16px;'
-        'border-radius:6px;font-size:14px;font-weight:700;'
+        'display:block;padding:12px 16px;'
+        'border-radius:8px;font-size:15px;font-weight:700;'
         'text-align:center;text-decoration:none;'
-        'color:#fff;flex:1;min-width:110px;'
+        'color:#fff;flex:1 1 120px;'
     )
     s_btn_amazon = s_btn_base + 'background:#FF9900;'
     s_btn_rakuten = s_btn_base + 'background:#BF0000;'
@@ -395,8 +397,6 @@ def build_card_html(keyword, product, amazon_tag=''):
         f'<p style="{s_price}">楽天市場価格: ¥{price:,}</p>'
     ) if price else ''
 
-    # スマホ対応用に「親カード」「ボタン群」だけ非常にシンプルな構造に
-    # → スマホは画面幅 360〜480px 想定で、画像160pxとボタンが横並びでも収まる
     # 週1回のリンク点検で使う商品番号 (画面には出ない)
     code = (product.get('item_code') or '').strip()
     code_html = f'  <!-- rakuten-item:{_html_escape(code)} -->\n' if code else ''
@@ -405,14 +405,14 @@ def build_card_html(keyword, product, amazon_tag=''):
         + code_html
         + f'  {img_html}\n'
         f'  <div style="{s_info}">\n'
-        f'    <h3 style="{s_name}">{_html_escape(display_name)}</h3>\n'
+        f'    <p style="{s_name}">{_html_escape(display_name)}</p>\n'
         + (f'    <p style="{s_brand}">{_html_escape(brand)}</p>\n' if brand else '')
         + f'    {price_html}\n'
-        f'    <div style="{s_btns}">\n'
-        + (f'      <a style="{s_btn_amazon}" href="{amazon_url}" target="_blank" rel="nofollow sponsored noopener">Amazon</a>\n'
+        f'  </div>\n'
+        f'  <div style="{s_btns}">\n'
+        + (f'    <a style="{s_btn_amazon}" href="{amazon_url}" target="_blank" rel="nofollow sponsored noopener">Amazon</a>\n'
            if amazon_url else '')
-        + f'      <a style="{s_btn_rakuten}" href="{_html_escape(rakuten_url)}" target="_blank" rel="nofollow sponsored noopener">楽天市場</a>\n'
-        f'    </div>\n'
+        + f'    <a style="{s_btn_rakuten}" href="{_html_escape(rakuten_url)}" target="_blank" rel="nofollow sponsored noopener">楽天市場で見る</a>\n'
         f'  </div>\n'
         f'</div>\n'
     )

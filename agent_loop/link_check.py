@@ -25,10 +25,15 @@ from . import hatena_edit, sheets
 
 log = logging.getLogger(__name__)
 
-# build_card_html が作る商品カード1枚 (外側 div → 情報 div → ボタン div の3重)
-_CARD_RE = re.compile(r'<div style="display:flex;align-items:center;gap:16px;.*?</div>\s*</div>\s*</div>', re.S)
+# build_card_html が作る商品カード1枚
+#   以前の形: 外側 div の中に 情報 div、その中に ボタン div (閉じタグが3つ続く)
+#   今の形  : 外側 div の中に 情報 div と ボタン div が並ぶ (ボタン div の後に閉じタグが2つ)
+_CARD_RE = re.compile(
+    r'<div style="display:flex;align-items:center;gap:16px;.*?</div>\s*</div>\s*</div>'
+    r'|<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px;.*?<div style="display:flex;gap:8px;.*?</div>\s*</div>',
+    re.S)
 _RAKUTEN_HREF_RE = re.compile(r'href="(https://hb\.afl\.rakuten\.co\.jp/[^"]+|https://item\.rakuten\.co\.jp/[^"]+)"')
-_NAME_RE = re.compile(r'<h3[^>]*>(.*?)</h3>', re.S)
+_NAME_RE = re.compile(r'<h3[^>]*>(.*?)</h3>|<p style="font-weight:700;[^"]*">(.*?)</p>', re.S)
 _CODE_RE = re.compile(r'<!-- rakuten-item:([^ ]+) -->')
 _PRICE_RE = re.compile(r'<p style="[^"]*">楽天市場価格: ¥[\d,]+</p>')
 MAX_ITEMS_PER_RUN = 300
@@ -42,12 +47,12 @@ def ended_card(card: str, affiliate_id: str) -> str:
     """販売終了した商品のカードを、同じ商品名の検索リンクにしたカードに直す。"""
     from .product_writer import clean_listing_name
     m = _NAME_RE.search(card)
-    query = clean_listing_name(_unescape(m.group(1)) if m else '')
+    query = clean_listing_name(_unescape(m.group(1) or m.group(2)) if m else '')
     url = product_search.rakuten_search_affiliate_url(query, affiliate_id)
     card = _RAKUTEN_HREF_RE.sub(f'href="{url.replace("&", "&amp;")}"', card, count=1)
     card = _PRICE_RE.sub('<p style="font-size:13px;color:#888;margin:0 0 12px 0;">'
                          'この商品ページは販売終了しました。楽天市場で同じ商品名を検索できます。</p>', card)
-    return card.replace('>楽天市場</a>', '>楽天市場で探す</a>')
+    return card.replace('>楽天市場</a>', '>楽天市場で探す</a>').replace('>楽天市場で見る</a>', '>楽天市場で探す</a>')
 
 
 def run(dry_run: bool = False) -> list[str]:
@@ -72,7 +77,7 @@ def run(dry_run: bool = False) -> list[str]:
             if not ss:
                 continue  # 検索リンクに直し済み、または楽天以外
             c, n = _CODE_RE.search(card), _NAME_RE.search(card)
-            key = (c.group(1) if c else '', ss[0], ss[1], _unescape(n.group(1)) if n else '')
+            key = (c.group(1) if c else '', ss[0], ss[1], _unescape(n.group(1) or n.group(2)) if n else '')
             cards.append((card, key))
         if cards:
             pages.append((a['url'], edit, content, cards))
