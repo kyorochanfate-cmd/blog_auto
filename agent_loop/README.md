@@ -106,6 +106,7 @@ SPREADSHEET_ID=... GA4_PROPERTY_ID=... HATENA_USER_ID=... HATENA_BLOG_ID=... GSC
 - リンク: 楽天のみ。Amazon アソシエイトは売上不足で停止中のため、AMAZON_AFFILIATE_TAG が空の時は Amazon ボタンを出さない。再登録したら `AMAZON_AFFILIATE_TAG=xxx-22` を付けて setup をもう一度実行すれば戻る
 - 公開/下書き: 既定は公開。下書き止めにするなら setup を `HATENA_DRAFT=1` を付けて実行し直す
 - 過去の下書きの削除: `bash deploy/run_once.sh cleanup-drafts` で対象一覧だけ表示。`CONFIRM=1` を付けると実際に削除 (③で status=posted のもの = このシステムが送った下書きだけが対象)
+- 薄い記事を下書きに戻す (削除はしない): `bash deploy/run_once.sh tidy-list` で公開中の全記事を「⑩記事の整理」に書き出し、提案を「判断」列に入れる。シートで「判断」を直してから `bash deploy/run_once.sh tidy-run` で対象を確認し、`CONFIRM=1` を付けて実行。下書きに戻した記事は ③ の status が `unpublished` になり、週報・リンク点検・下書き削除の対象から外れる。はてなの仕様書に「公開→下書き」の記載がないため、1記事ごとに読み直して確かめ、失敗したらそこで止まる
 
 ## 週1回の分析と改善 (`--weekly-review`、毎週月曜 06:30 JST)
 

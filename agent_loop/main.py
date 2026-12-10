@@ -30,6 +30,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument('--write-products', action='store_true', help='C: 楽天の人気商品を選んで紹介記事 → 投稿待ち追記')
     g.add_argument('--cleanup-drafts', action='store_true',
                    help='このシステムが送った Hatena の下書きを削除 (HATENA_CLEANUP_CONFIRM=1 の時だけ実際に削除)')
+    g.add_argument('--tidy-list', action='store_true',
+                   help='公開中の全記事を ⑩記事の整理 に書き出し、「下書きに戻す」候補を提案')
+    g.add_argument('--tidy-run', action='store_true',
+                   help='⑩で判断=下書き の記事を下書きに戻す (HATENA_CLEANUP_CONFIRM=1 の時だけ実際に変更)')
     g.add_argument('--publish', action='store_true', help='D: 投稿待ち記事を公開')
     g.add_argument('--weekly-review', action='store_true', help='週1回: 記事ごとの成績を分析し、テーマ・タイトルを改善')
     g.add_argument('--gsc-token', action='store_true', help='Search Console 所有権確認用の meta タグを表示 (一度だけ)')
@@ -89,6 +93,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cleanup_drafts:
         hatena_cleanup.run(confirm=os.environ.get('HATENA_CLEANUP_CONFIRM') == '1')
         return 0
+
+    if args.tidy_list or args.tidy_run:
+        from . import tidy
+        try:
+            if args.tidy_list:
+                return tidy.run_list()
+            return tidy.run_apply(confirm=os.environ.get('HATENA_CLEANUP_CONFIRM') == '1')
+        except Exception as e:
+            logging.exception('tidy failed')
+            print(f'[tidy] ERROR: {e}', file=sys.stderr)
+            return 1
 
     if args.backfill:
         try:

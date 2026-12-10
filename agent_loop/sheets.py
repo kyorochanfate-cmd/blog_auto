@@ -382,3 +382,15 @@ def list_posted_articles() -> list[dict]:
         if status == 'posted' and url:
             out.append({'id': rid, 'title': title, 'url': url, 'posted_at': posted_at})
     return out
+
+
+def set_queue_status_by_url(url: str, status: str) -> bool:
+    """③で hatena_url が一致する行の status を書き換える。"""
+    svc = _service()
+    got = svc.spreadsheets().values().get(
+        spreadsheetId=_spreadsheet_id(), range=f"'{SHEET_QUEUE}'!E2:F").execute()
+    for n, r in enumerate(got.get('values', []), start=2):
+        if len(r) >= 2 and r[1] == url:
+            update_cells(SHEET_QUEUE, n, 'E', [status])
+            return True
+    return False

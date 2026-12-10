@@ -7,6 +7,9 @@
 #   bash deploy/run_once.sh gsc-verify       # <meta> タグを貼った後の所有権確認
 #   bash deploy/run_once.sh cleanup-drafts   # 消す対象の下書きを表示するだけ
 #   CONFIRM=1 bash deploy/run_once.sh cleanup-drafts   # 実際に削除
+#   bash deploy/run_once.sh tidy-list        # 公開中の記事を ⑩記事の整理 シートに書き出す
+#   bash deploy/run_once.sh tidy-run         # 下書きに戻す対象を表示するだけ
+#   CONFIRM=1 bash deploy/run_once.sh tidy-run         # 実際に下書きに戻す
 set -uo pipefail
 
 PROJECT="${PROJECT:-blog-auto-tool-87676}"
