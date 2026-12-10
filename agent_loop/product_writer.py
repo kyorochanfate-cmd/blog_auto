@@ -99,7 +99,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 「{theme}」を探している読者向けに、下の商品データだけを材料にして、
 楽天で人気の{n}商品を紹介する記事を書いてください。
 
-# 絶対のルール
+{angle_section}# 絶対のルール
 - 書いてよい事実は、下の商品データ（商品名・価格・説明文・レビュー件数・評価）に書かれていることだけ
 - 容量・出力・重さ・サイズ・時間などの数字は、商品データにあるものだけを書く。無ければ数字を出さない
 - 実際に使った・持っているという書き方は禁止（「使ってみた」「届いた」「私の家では」など）
@@ -227,6 +227,94 @@ def _pick_themes(used: list[str], month: int, k: int = 5,
     return picked
 
 
+# ──────────── 検索語の切り口 (ロングテール) ────────────
+# 「加湿器」のような大きな語は大手サイトが上位を占めるので、Google の検索候補から
+# 「加湿器 おすすめ 寝室」のような、使う場面まで絞った語を選んで記事を書く。
+
+_SUGGEST_URL = 'https://suggestqueries.google.com/complete/search'
+
+
+def google_suggestions(query: str) -> list[str]:
+    """Google の検索候補 (日本)。取れなければ空。"""
+    import requests
+    try:
+        r = requests.get(_SUGGEST_URL, timeout=10, params={
+            'client': 'firefox', 'hl': 'ja', 'gl': 'jp', 'ie': 'utf-8', 'oe': 'utf-8', 'q': query})
+        r.raise_for_status()
+        data = r.json()
+        return [str(x) for x in data[1]] if isinstance(data, list) and len(data) > 1 else []
+    except Exception as e:
+        log.info('suggest failed for %r: %s', query, e)
+        return []
+
+
+_ANGLE_PROMPT = """「{name}」の商品比較記事を書きます。下は Google で実際に検索されている語です。
+この中から、記事のテーマにする語を1つ選んでください。
+
+選ぶ語:
+- 使う場面・置き場所・使う人・重視する点など、商品選びの条件が入った語
+  (例: 「加湿器 おすすめ 寝室」「電気ケトル おすすめ 一人暮らし」「モバイルバッテリー 軽量」)
+- 楽天の商品名・説明文から答えられる条件であること
+選ばない語:
+- 条件の無い語 (「〇〇 おすすめ」「〇〇 ランキング」「〇〇 人気」だけのもの)
+- 店名・通販サイト名・1つのメーカー名だけの語、英語・海外の話
+- 使い方・掃除・捨て方・故障・意味・危険・レンタルなど、商品選びではない調べもの
+- 次の語 (以前の記事で使った): {used}
+
+{items}
+
+出力 (JSONのみ): {{"index": 番号 (合う語が無ければ 0), "search": "楽天で商品を探すキーワード (2〜3語。例: 加湿器 寝室)", "reader": "どんな読者か (25字以内)"}}
+"""
+
+
+def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
+    """テーマの検索候補から、記事の切り口を1つ選ぶ。選べなければ None (従来どおりテーマ全体で書く)。"""
+    queries = [f'{theme["kw"]} ', f'{theme["kw"]} おすすめ ', f'{theme["name"]} おすすめ ']
+    cands = []
+    for q in queries:
+        for sgt in google_suggestions(q):
+            sgt = _nfkc(sgt).strip()
+            # 数字入りの語 (「100wh」「6畳」など) は、商品データで裏付けられないことが多いので使わない
+            if (sgt and sgt not in cands and sgt not in used_angles and len(sgt.split()) >= 2
+                    and not re.search(r'\d', sgt)):
+                cands.append(sgt)
+    if not cands:
+        return None
+    client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
+    items = '\n'.join(f'{i}. {c}' for i, c in enumerate(cands, 1))
+    prompt = (_ANGLE_PROMPT.replace('{name}', theme['name'])
+              .replace('{used}', '、'.join(sorted(used_angles)[-30:]) or 'なし')
+              .replace('{{', '{').replace('}}', '}').replace('{items}', items))
+    try:
+        resp = client.models.generate_content(model=model, contents=prompt)
+        res = json.loads(_strip_fences(resp.text or '{}'))
+    except Exception as e:
+        log.info('angle pick failed: %s', e)
+        return None
+    i = res.get('index')
+    if not str(i).isdigit() or not 1 <= int(i) <= len(cands):
+        return None
+    angle = cands[int(i) - 1]
+    search = _nfkc(str(res.get('search') or '')).strip()
+    if not search or len(search) > 40:
+        search = ' '.join(w for w in angle.split() if w not in ('おすすめ', '人気', 'ランキング'))
+    return {'query': angle, 'search': search, 'reader': str(res.get('reader') or '')[:40]}
+
+
+def theme_kw_of(article_id: str) -> str:
+    """③の記事ID (…-p:テーマ#切り口) からテーマのキーワードを取り出す。"""
+    if 'p:' not in (article_id or ''):
+        return ''
+    return article_id.split('p:', 1)[1].split('#', 1)[0]
+
+
+def angle_of(article_id: str) -> str:
+    if 'p:' not in (article_id or '') or '#' not in article_id:
+        return ''
+    return article_id.split('p:', 1)[1].split('#', 1)[1]
+
+
 def _rakuten_blog() -> dict:
     return {
         'rakuten_app_id': os.environ.get('RAKUTEN_APP_ID', ''),
@@ -274,12 +362,24 @@ def _strip_fences(s: str) -> str:
     return s.strip()
 
 
-def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
+_ANGLE_SECTION = """# 今回の読者 (最優先)
+Google で「{query}」と検索した人 ({reader}) に向けて書く。
+- タイトルには「{query}」の語 (「おすすめ」以外) をすべて自然に含める
+- 導入・小見出し・まとめを、この条件で選ぶ人の目線で書く (どの商品がその条件に合うか・合わないか)
+- 商品データから言えない性能 (静かさ・軽さなど) は断定しない。データに無ければ「商品ページで要確認」と書く
+
+"""
+
+
+def _generate(theme: dict, products: list[dict], fix_note: str = '', angle: dict | None = None) -> dict:
     """紹介文を書く。普段は GEMINI_MODEL (無料枠の Flash)。
     GEMINI_WRITER_MODEL を設定した時だけ本文をそのモデルで書き、使えなければ GEMINI_MODEL で書く。"""
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
     # 商品説明文に { } が入ることがあるので str.format は使わない
-    prompt = (_PROMPT.replace('{theme}', theme['name'])
+    angle_section = (_ANGLE_SECTION.replace('{query}', angle['query'])
+                     .replace('{reader}', angle.get('reader') or '条件を絞って探している人')) if angle else ''
+    prompt = (_PROMPT.replace('{angle_section}', angle_section)
+              .replace('{theme}', theme['name'])
               .replace('{n}', str(len(products)))
               .replace('{{', '{').replace('}}', '}')
               .replace('{products}', _format_products(products)))
@@ -357,7 +457,7 @@ def categories_for(article_id: str) -> list[str]:
     """③の記事ID (…-p:テーマのキーワード) から、はてなブログのカテゴリーを決める。"""
     if 'p:' not in (article_id or ''):
         return []
-    kw = article_id.split('p:', 1)[1]
+    kw = theme_kw_of(article_id)
     theme = next((t for t in THEMES if t['kw'] == kw), None)
     if not theme:
         return ['商品比較']
@@ -403,24 +503,37 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
 def run() -> str | None:
     """1本書いて③に追加する。題材が見つからない/事実チェックに通らない日は何もしない。"""
     sheets.ensure_headers()
-    used = [i.split('p:', 1)[1] for i in sheets.list_queue_ids() if 'p:' in i]
+    ids = sheets.list_queue_ids()
+    used = [theme_kw_of(i) for i in ids if 'p:' in i]
+    used_angles = {angle_of(i) for i in ids if angle_of(i)}
     now = datetime.now(JST)
     blog = _rakuten_blog()
 
     from .performance import load_theme_weights
     for theme in _pick_themes(used, now.month, weights=load_theme_weights()):
-        products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
-        products = _verify_on_theme(theme, products)[:3]
+        angle = pick_angle(theme, used_angles)
+        products = []
+        if angle:
+            products = _filter_on_theme(theme, product_search.search_popular(angle['search'], blog, limit=8))[:5]
+            products = _verify_on_theme(theme, products)[:3]
+            if len(products) < 2:
+                log.info('angle "%s": not enough products (%d), using the whole theme',
+                         angle['query'], len(products))
+                angle = None
+        if not angle:
+            products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
+            products = _verify_on_theme(theme, products)[:3]
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))
             continue
-        art = _generate(theme, products)
+        log.info('theme "%s" angle %r', theme['kw'], angle and angle['query'])
+        art = _generate(theme, products, angle=angle)
         bad = unverified_numbers(_all_text(art), products)
         if bad:
             log.info('theme "%s": unverified numbers %s, rewriting once', theme['kw'], bad)
             note = ('次の数字は商品データに無いので削除するか、商品データにある数字に直してください: '
                     + '、'.join(bad))
-            art = _generate(theme, products, fix_note=note)
+            art = _generate(theme, products, fix_note=note, angle=angle)
             bad = unverified_numbers(_all_text(art), products)
         if bad:
             log.warning('theme "%s": still unverified %s, skipping', theme['kw'], bad)
@@ -431,7 +544,7 @@ def run() -> str | None:
             continue
         body = _assemble(theme, products, art, blog['amazon_affiliate_tag'])
         sheets.append_queue_article(
-            article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}',
+            article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}' + (f'#{angle["query"]}' if angle else ''),
             created_at=now.strftime('%Y-%m-%d %H:%M:%S'),
             title=title,
             body_md=body,

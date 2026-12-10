@@ -20,7 +20,7 @@ MODE="${1:?モードを指定してください (例: bash deploy/run_once.sh al
 gcloud config set project "$PROJECT" >/dev/null
 echo "▶ $MODE を実行しています (終わるまで数分かかります)…"
 EXEC="$(gcloud run jobs execute "$JOB" --region "$REGION" --wait \
-  --args="-m,agent_loop.main,--$MODE" \
+  --args="-m,agent_loop.bootstrap,--$MODE" \
   --update-env-vars="HATENA_CLEANUP_CONFIRM=${CONFIRM:-0}" \
   --format='value(metadata.name)')"
 status=$?

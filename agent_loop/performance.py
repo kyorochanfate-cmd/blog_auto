@@ -1,5 +1,6 @@
 """週1回の分析と改善 (--weekly-review)。
 
+0. 薄い記事 (以前のAIニュース記事など) を下書きに戻す (tidy)
 1. 記事ごとに直近28日の数値を集める
    - Search Console: 検索表示回数・クリック数・平均掲載順位
    - GA4: PV・平均滞在時間・商品リンク (楽天/Amazon 別) のクリック数
@@ -58,7 +59,8 @@ STAGE_NAMES = {
 
 
 def theme_of(article_id: str) -> str:
-    return article_id.split('p:', 1)[1] if 'p:' in article_id else ''
+    from .product_writer import theme_kw_of
+    return theme_kw_of(article_id)
 
 
 def path_of(url: str) -> str:
@@ -230,6 +232,16 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
                          (sheets.SHEET_SALES, sheets.SALES_HEADER), (sheets.SHEET_CHANGES, sheets.CHANGES_HEADER)]:
         sheets.ensure_sheet(name, header)
 
+    # 0) 薄い記事を下書きに戻す (下書きにした記事は③の status が変わり、この後の集計から外れる)
+    tidy_msg = ''
+    if not dry_run:
+        try:
+            from . import tidy
+            tidy_msg = tidy.auto()
+        except Exception as e:
+            log.warning('tidy failed: %s', e)
+            tidy_msg = f'薄い記事の整理: 失敗 ({str(e)[:60]})'
+
     gsc_ok = True
     try:
         gsc_pages, gsc_queries = fetch_gsc(today)
@@ -252,7 +264,7 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
             {**m, 'impressions': 10**6, 'clicks': 10**6, 'position': 1}, art['age'])
         articles.append(art)
 
-    actions = []
+    actions = [tidy_msg] if tidy_msg else []
     judged = [a for a in articles if a['stage'] != 'too_new']
     site_pv = sum(a.get('pv', 0) for a in articles)
 

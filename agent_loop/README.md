@@ -86,6 +86,8 @@ SPREADSHEET_ID=... GA4_PROPERTY_ID=... HATENA_USER_ID=... HATENA_BLOG_ID=... GSC
 
 プログラムを直した後は、Cloud Shell で `git pull` してから同じコマンドをもう一度実行すると反映される。
 
+ジョブは毎回 `agent_loop/bootstrap.py` が GitHub の master の最新コードを取ってきて実行する。コードの変更はマージするだけで次の実行から反映され、`setup_cloud_run.sh` をやり直す必要はない (取れない時はイメージ内のコードで動く。`requirements.txt` が変わった時はその場で入れ直す)。2回目以降の `setup_cloud_run.sh` は値を付けなくても今のジョブの設定を引き継ぐ。
+
 1回だけ動かす: `bash deploy/run_once.sh all` (モードは all / weekly-review / gsc-token / gsc-verify / cleanup-drafts など)。
 
 `.github/workflows/agent-loop.yml` は手動で動かす予備としてだけ残している。
@@ -106,7 +108,8 @@ SPREADSHEET_ID=... GA4_PROPERTY_ID=... HATENA_USER_ID=... HATENA_BLOG_ID=... GSC
 - リンク: 楽天のみ。Amazon アソシエイトは売上不足で停止中のため、AMAZON_AFFILIATE_TAG が空の時は Amazon ボタンを出さない。再登録したら `AMAZON_AFFILIATE_TAG=xxx-22` を付けて setup をもう一度実行すれば戻る
 - 公開/下書き: 既定は公開。下書き止めにするなら setup を `HATENA_DRAFT=1` を付けて実行し直す
 - 過去の下書きの削除: `bash deploy/run_once.sh cleanup-drafts` で対象一覧だけ表示。`CONFIRM=1` を付けると実際に削除 (③で status=posted のもの = このシステムが送った下書きだけが対象)
-- 薄い記事を下書きに戻す (削除はしない): `bash deploy/run_once.sh tidy-list` で公開中の全記事を「⑩記事の整理」に書き出し、提案を「判断」列に入れる。シートで「判断」を直してから `bash deploy/run_once.sh tidy-run` で対象を確認し、`CONFIRM=1` を付けて実行。下書きに戻した記事は ③ の status が `unpublished` になり、週報・リンク点検・下書き削除の対象から外れる。はてなの仕様書に「公開→下書き」の記載がないため、1記事ごとに読み直して確かめ、失敗したらそこで止まる
+- 薄い記事を下書きに戻す (削除はしない): 週1回の分析の最初に自動で行う (`agent_loop/tidy.py`)。公開中の全記事を「⑩記事の整理」に書き出し、商品比較記事とたこちゃんが手で投稿した記事は残し、テスト記事・ニュース解説記事・商品比較に切り替える前 (2026-12-06 より前) の以前のツールの記事を下書きに戻す。シートの「判断」を「残す」に直すと次から対象外。下書きに戻した記事は ③ の status が `unpublished` になり、週報・リンク点検・下書き削除の対象から外れる。はてなの仕様書に「公開→下書き」の記載がないため、1記事ごとに読み直して確かめ、失敗したらそこで止まる。手動: `tidy-list` / `CONFIRM=1 … tidy-run`
+- 検索語の切り口 (ロングテール): テーマを選んだ後、Google の検索候補 (`テーマ `・`テーマ おすすめ `) から「加湿器 おすすめ 寝室」のような条件付きの語を Gemini に1つ選ばせ、その語で楽天を検索し、その読者向けに書く。商品が2つ未満ならテーマ全体で書く。数字入りの語は使わない (商品データで裏付けられないため)。③の記事IDは `…-p:テーマ#検索語` (同じ検索語は使い回さない)
 
 ## 週1回の分析と改善 (`--weekly-review`、毎週月曜 06:30 JST)
 

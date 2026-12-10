@@ -5,6 +5,11 @@
 # 使い方 (Cloud Shell):
 #   SPREADSHEET_ID=... GA4_PROPERTY_ID=... HATENA_USER_ID=... HATENA_BLOG_ID=... GSC_SITE_URL=... \
 #     bash deploy/setup_cloud_run.sh
+# 2回目以降は値を付けなくてよい (今のジョブに設定されている値を引き継ぐ):
+#   bash deploy/setup_cloud_run.sh
+#
+# ジョブは毎回 GitHub の master の最新コードを取ってきて動く (agent_loop/bootstrap.py)。
+# なので、コードの変更をマージするだけで反映され、この設定をやり直す必要はない。
 #
 # 鍵 (Gemini・はてな・楽天) は途中で聞かれるので、画面に貼り付ける (入力は表示されない)。
 # 鍵は Secret Manager に保存され、2回目以降は聞かれない。入れ直すときは RESET_SECRETS=1 を付ける。
@@ -16,12 +21,30 @@ JOB="${JOB:-agent-loop}"
 SA="${SA:-agent-loop-sa@${PROJECT}.iam.gserviceaccount.com}"
 SCHEDULE="${SCHEDULE:-0 7 * * *}"   # 毎朝 7:00 (日本時間)。月曜はこの中で週1回の分析も行う
 
+cd "$(dirname "$0")/.."
+gcloud config set project "$PROJECT" >/dev/null
+
+# 指定されていない値は、今のジョブの設定から引き継ぐ
+if gcloud run jobs describe "$JOB" --region "$REGION" >/dev/null 2>&1; then
+  eval "$(gcloud run jobs describe "$JOB" --region "$REGION" --format=json | python3 -c '
+import json, shlex, sys
+keep = {"SPREADSHEET_ID", "GA4_PROPERTY_ID", "HATENA_USER_ID", "HATENA_BLOG_ID", "GSC_SITE_URL",
+        "HATENA_DRAFT", "AMAZON_AFFILIATE_TAG"}
+c = json.load(sys.stdin)["spec"]["template"]["spec"]["template"]["spec"]["containers"][0]
+for e in c.get("env", []):
+    n, v = e.get("name"), e.get("value")
+    if n in keep and v is not None:
+        print("export EXISTING_" + n + "=" + shlex.quote(v))
+')"
+  for v in SPREADSHEET_ID GA4_PROPERTY_ID HATENA_USER_ID HATENA_BLOG_ID GSC_SITE_URL HATENA_DRAFT AMAZON_AFFILIATE_TAG; do
+    old="EXISTING_$v"
+    if [ -z "${!v:-}" ] && [ -n "${!old:-}" ]; then export "$v=${!old}"; fi
+  done
+fi
+
 for v in SPREADSHEET_ID GA4_PROPERTY_ID HATENA_USER_ID HATENA_BLOG_ID GSC_SITE_URL; do
   if [ -z "${!v:-}" ]; then echo "❌ $v が指定されていません (使い方はこのファイルの先頭を参照)"; exit 1; fi
 done
-
-cd "$(dirname "$0")/.."
-gcloud config set project "$PROJECT" >/dev/null
 
 echo "▶ 1/5 必要な機能を有効にしています (数分かかることがあります)"
 gcloud services enable run.googleapis.com cloudscheduler.googleapis.com secretmanager.googleapis.com \
@@ -74,7 +97,7 @@ ENV_VARS="$ENV_VARS|HATENA_USER_ID=$HATENA_USER_ID|HATENA_BLOG_ID=$HATENA_BLOG_I
 if [ -n "${AMAZON_AFFILIATE_TAG:-}" ]; then ENV_VARS="$ENV_VARS|AMAZON_AFFILIATE_TAG=$AMAZON_AFFILIATE_TAG"; fi
 ENV_VARS="$ENV_VARS|GOOGLE_OAUTH_CLIENT_ID=dummy.apps.googleusercontent.com|ALLOWED_EMAILS=dummy@example.com"
 gcloud run jobs deploy "$JOB" --source . --region "$REGION" --service-account "$SA" \
-  --command python --args=-m,agent_loop.main,--scheduled \
+  --command python --args=-m,agent_loop.bootstrap,--scheduled \
   --task-timeout=3600 --max-retries=0 --memory=1Gi --cpu=1 \
   --set-env-vars="$ENV_VARS" --set-secrets="$SECRET_FLAGS"
 
