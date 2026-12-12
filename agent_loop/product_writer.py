@@ -88,6 +88,22 @@ THEMES: list[dict] = [
     {'kw': 'セラミックファンヒーター 小型', 'name': '小型セラミックヒーター', 'months': [10, 11, 12, 1, 2]},
     {'kw': '充電式カイロ', 'name': '充電式カイロ', 'months': [10, 11, 12, 1, 2]},
     {'kw': '布団乾燥機', 'name': '布団乾燥機', 'months': [10, 11, 12, 1, 2, 3]},
+    # 2026-12 追加: 大手サイトが手薄な、用途の絞れた商品
+    {'kw': 'イヤホン 寝ながら', 'name': '寝ながら使えるイヤホン'},
+    {'kw': 'テレビ 手元スピーカー', 'name': 'テレビ用の手元スピーカー'},
+    {'kw': 'ネックライト 読書', 'name': 'ネックライト'},
+    {'kw': 'センサーライト 室内 充電式', 'name': '充電式センサーライト'},
+    {'kw': 'ワイヤレスチャイム', 'name': 'ワイヤレスチャイム'},
+    {'kw': '温湿度計 スマホ', 'name': 'スマホ連携の温湿度計'},
+    {'kw': 'ペットカメラ', 'name': 'ペット見守りカメラ'},
+    {'kw': '自動給餌器 猫', 'name': '自動給餌器'},
+    {'kw': 'スマホスタンド 卓上', 'name': 'スマホスタンド'},
+    {'kw': 'リングライト 卓上', 'name': '卓上リングライト'},
+    {'kw': 'フットマッサージャー', 'name': 'フットマッサージャー'},
+    {'kw': 'ホットアイマスク 充電式', 'name': '充電式ホットアイマスク'},
+    {'kw': '電動爪切り', 'name': '電動爪切り'},
+    {'kw': 'シャワーヘッド 節水', 'name': '節水シャワーヘッド'},
+    {'kw': 'デスクヒーター 足元', 'name': '足元ヒーター', 'months': [10, 11, 12, 1, 2]},
 ]
 
 # 本文中で「商品データにある数字か」を確認する単位
@@ -99,7 +115,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 「{theme}」を探している読者向けに、下の商品データだけを材料にして、
 楽天で人気の{n}商品を紹介する記事を書いてください。
 
-# 絶対のルール
+{angle_section}# 絶対のルール
 - 書いてよい事実は、下の商品データ（商品名・価格・説明文・レビュー件数・評価）に書かれていることだけ
 - 容量・出力・重さ・サイズ・時間などの数字は、商品データにあるものだけを書く。無ければ数字を出さない
 - 実際に使った・持っているという書き方は禁止（「使ってみた」「届いた」「私の家では」など）
@@ -227,6 +243,110 @@ def _pick_themes(used: list[str], month: int, k: int = 5,
     return picked
 
 
+# ──────────── 検索語の切り口 (ロングテール) ────────────
+# 「加湿器」のような大きな語は大手サイトが上位を占めるので、Google の検索候補から
+# 「加湿器 おすすめ 寝室」のような、使う場面まで絞った語を選んで記事を書く。
+
+_SUGGEST_URL = 'https://suggestqueries.google.com/complete/search'
+_GENERIC_WORDS = {'おすすめ', '人気', 'ランキング', '比較', '最強', 'コスパ'}
+
+
+def google_suggestions(query: str) -> list[str]:
+    """Google の検索候補 (日本)。取れなければ空。"""
+    import requests
+    try:
+        r = requests.get(_SUGGEST_URL, timeout=10, params={
+            'client': 'firefox', 'hl': 'ja', 'gl': 'jp', 'ie': 'utf-8', 'oe': 'utf-8', 'q': query})
+        r.raise_for_status()
+        data = r.json()
+        return [str(x) for x in data[1]] if isinstance(data, list) and len(data) > 1 else []
+    except Exception as e:
+        log.info('suggest failed for %r: %s', query, e)
+        return []
+
+
+_ANGLE_PROMPT = """「{name}」の商品比較記事を書きます。下は Google で実際に検索されている語です。
+この中から、記事のテーマにする語を1つ選んでください。
+
+選ぶ語:
+- 使う場面・置き場所・使う人・重視する点など、商品選びの条件が入った語
+  (例: 「加湿器 おすすめ 寝室 静か」「モバイルバッテリー 軽量 小型」「ワイヤレスイヤホン 寝ながら 痛くない」)
+- 条件が2つ以上重なった、より具体的な語を優先する (条件1つの語は大手サイトが上位を占めていて勝てない)
+- 楽天の商品名・説明文から答えられる条件であること
+選ばない語:
+- 条件の無い語 (「〇〇 おすすめ」「〇〇 ランキング」「〇〇 人気」だけのもの)
+- 店名・通販サイト名・1つのメーカー名が入った語、英語・海外の話、知恵袋
+- 使い方・掃除・捨て方・故障・意味・危険・レンタル・いらないなど、商品選びではない調べもの
+- 次の語 (以前の記事で使った): {used}
+
+{items}
+
+出力 (JSONのみ): {{"index": 番号 (合う語が無ければ 0), "search": "楽天で商品を探すキーワード (2〜3語。例: 加湿器 寝室)", "reader": "どんな読者か (25字以内)"}}
+"""
+
+
+def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
+    """テーマの検索候補から、記事の切り口を1つ選ぶ。選べなければ None (従来どおりテーマ全体で書く)。"""
+    # 「おすすめ」付きの語 (買う前の人の検索) を先に集め、2段目もそちらから掘る
+    queries = [f'{theme["name"]} おすすめ ', f'{theme["kw"]} おすすめ ', f'{theme["kw"]} ']
+
+    def usable(sgt: str) -> bool:
+        # 数字入りの語 (「100wh」「6畳」など) は、商品データで裏付けられないことが多いので使わない
+        return (bool(sgt) and sgt not in cands and sgt not in used_angles
+                and len(sgt.split()) >= 2 and not re.search(r'\d', sgt))
+
+    cands: list[str] = []
+    for q in queries:
+        for sgt in google_suggestions(q):
+            sgt = _nfkc(sgt).strip()
+            if usable(sgt):
+                cands.append(sgt)
+    # 2段目: 条件が入った語をさらに掘る (「加湿器 おすすめ 寝室」→「加湿器 おすすめ 寝室 静か」)。
+    # 条件が2つ以上重なった語ほど、大手サイトと競合しにくい
+    base = set(_nfkc(theme['kw']).lower().split()) | {_nfkc(theme['name']).lower()} | _GENERIC_WORDS
+    seeds = [c for c in cands if any(w.lower() not in base for w in c.split())][:8]
+    for c in seeds:
+        for sgt in google_suggestions(c + ' '):
+            sgt = _nfkc(sgt).strip()
+            if usable(sgt):
+                cands.append(sgt)
+    if not cands:
+        return None
+    client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
+    model = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
+    items = '\n'.join(f'{i}. {c}' for i, c in enumerate(cands, 1))
+    prompt = (_ANGLE_PROMPT.replace('{name}', theme['name'])
+              .replace('{used}', '、'.join(sorted(used_angles)[-30:]) or 'なし')
+              .replace('{{', '{').replace('}}', '}').replace('{items}', items))
+    try:
+        resp = client.models.generate_content(model=model, contents=prompt)
+        res = json.loads(_strip_fences(resp.text or '{}'))
+    except Exception as e:
+        log.info('angle pick failed: %s', e)
+        return None
+    i = res.get('index')
+    if not str(i).isdigit() or not 1 <= int(i) <= len(cands):
+        return None
+    angle = cands[int(i) - 1]
+    search = _nfkc(str(res.get('search') or '')).strip()
+    if not search or len(search) > 40:
+        search = ' '.join(w for w in angle.split() if w not in ('おすすめ', '人気', 'ランキング'))
+    return {'query': angle, 'search': search, 'reader': str(res.get('reader') or '')[:40]}
+
+
+def theme_kw_of(article_id: str) -> str:
+    """③の記事ID (…-p:テーマ#切り口) からテーマのキーワードを取り出す。"""
+    if 'p:' not in (article_id or ''):
+        return ''
+    return article_id.split('p:', 1)[1].split('#', 1)[0]
+
+
+def angle_of(article_id: str) -> str:
+    if 'p:' not in (article_id or '') or '#' not in article_id:
+        return ''
+    return article_id.split('p:', 1)[1].split('#', 1)[1]
+
+
 def _rakuten_blog() -> dict:
     return {
         'rakuten_app_id': os.environ.get('RAKUTEN_APP_ID', ''),
@@ -274,12 +394,24 @@ def _strip_fences(s: str) -> str:
     return s.strip()
 
 
-def _generate(theme: dict, products: list[dict], fix_note: str = '') -> dict:
+_ANGLE_SECTION = """# 今回の読者 (最優先)
+Google で「{query}」と検索した人 ({reader}) に向けて書く。
+- タイトルには「{query}」の語 (「おすすめ」以外) をすべて自然に含める
+- 導入・小見出し・まとめを、この条件で選ぶ人の目線で書く (どの商品がその条件に合うか・合わないか)
+- 商品データから言えない性能 (静かさ・軽さなど) は断定しない。データに無ければ「商品ページで要確認」と書く
+
+"""
+
+
+def _generate(theme: dict, products: list[dict], fix_note: str = '', angle: dict | None = None) -> dict:
     """紹介文を書く。普段は GEMINI_MODEL (無料枠の Flash)。
     GEMINI_WRITER_MODEL を設定した時だけ本文をそのモデルで書き、使えなければ GEMINI_MODEL で書く。"""
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
     # 商品説明文に { } が入ることがあるので str.format は使わない
-    prompt = (_PROMPT.replace('{theme}', theme['name'])
+    angle_section = (_ANGLE_SECTION.replace('{query}', angle['query'])
+                     .replace('{reader}', angle.get('reader') or '条件を絞って探している人')) if angle else ''
+    prompt = (_PROMPT.replace('{angle_section}', angle_section)
+              .replace('{theme}', theme['name'])
               .replace('{n}', str(len(products)))
               .replace('{{', '{').replace('}}', '}')
               .replace('{products}', _format_products(products)))
@@ -340,15 +472,20 @@ CATEGORY_GROUPS = {
     '充電・電源': ['モバイルバッテリー', '大容量モバイルバッテリー', '65W USB-C充電器', '小型USB-C充電器',
                '3in1ワイヤレス充電器', 'ポータブル電源'],
     'イヤホン・スピーカー': ['ノイキャン付きワイヤレスイヤホン', 'オープンイヤー型イヤホン', '骨伝導イヤホン',
-                     'ネックスピーカー', '防水Bluetoothスピーカー'],
-    'スマートデバイス': ['スマートウォッチ', '紛失防止タグ', 'スマートプラグ', 'スマートリモコン', 'スマホ連携の体組成計'],
+                     'ネックスピーカー', '防水Bluetoothスピーカー', '寝ながら使えるイヤホン', 'テレビ用の手元スピーカー'],
+    'スマートデバイス': ['スマートウォッチ', '紛失防止タグ', 'スマートプラグ', 'スマートリモコン', 'スマホ連携の体組成計',
+                 'スマホ連携の温湿度計'],
     'パソコン・デスク周り': ['モニターライト', 'LEDデスクライト', 'ノートパソコンスタンド', 'モニターアーム',
-                     '静音ワイヤレスマウス', 'ワイヤレスキーボード', 'USB-Cハブ', 'ポータブルSSD', 'Webカメラ'],
+                     '静音ワイヤレスマウス', 'ワイヤレスキーボード', 'USB-Cハブ', 'ポータブルSSD', 'Webカメラ',
+                     'スマホスタンド', '卓上リングライト'],
     '掃除・家事': ['ロボット掃除機', '軽量コードレス掃除機', 'ハンディクリーナー', 'ハンディスチーマー', '布団乾燥機'],
-    '美容・健康': ['電動歯ブラシ', '口腔洗浄器', '電動シェーバー', '速乾ヘアドライヤー', 'マッサージガン', 'アイマッサージャー'],
+    '美容・健康': ['電動歯ブラシ', '口腔洗浄器', '電動シェーバー', '速乾ヘアドライヤー', 'マッサージガン', 'アイマッサージャー',
+              'フットマッサージャー', '充電式ホットアイマスク', '電動爪切り', '節水シャワーヘッド'],
     'キッチン': ['キッチンスケール', '温度調節つき電気ケトル', 'ホットサンドメーカー', 'ブレンダー'],
     '季節家電': ['ネッククーラー', 'ハンディファン', 'サーキュレーター', '加湿器', '電気毛布', '電気ひざ掛け',
-             '小型セラミックヒーター', '充電式カイロ'],
+             '小型セラミックヒーター', '充電式カイロ', '足元ヒーター'],
+    '照明・住まい': ['ネックライト', '充電式センサーライト', 'ワイヤレスチャイム'],
+    'ペット': ['ペット見守りカメラ', '自動給餌器'],
     '車・アウトドア・DIY': ['前後2カメラのドライブレコーダー', 'スマホ車載ホルダー', '充電式LEDランタン', '電動ドライバー'],
 }
 
@@ -357,7 +494,7 @@ def categories_for(article_id: str) -> list[str]:
     """③の記事ID (…-p:テーマのキーワード) から、はてなブログのカテゴリーを決める。"""
     if 'p:' not in (article_id or ''):
         return []
-    kw = article_id.split('p:', 1)[1]
+    kw = theme_kw_of(article_id)
     theme = next((t for t in THEMES if t['kw'] == kw), None)
     if not theme:
         return ['商品比較']
@@ -403,24 +540,37 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
 def run() -> str | None:
     """1本書いて③に追加する。題材が見つからない/事実チェックに通らない日は何もしない。"""
     sheets.ensure_headers()
-    used = [i.split('p:', 1)[1] for i in sheets.list_queue_ids() if 'p:' in i]
+    ids = sheets.list_queue_ids()
+    used = [theme_kw_of(i) for i in ids if 'p:' in i]
+    used_angles = {angle_of(i) for i in ids if angle_of(i)}
     now = datetime.now(JST)
     blog = _rakuten_blog()
 
     from .performance import load_theme_weights
     for theme in _pick_themes(used, now.month, weights=load_theme_weights()):
-        products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
-        products = _verify_on_theme(theme, products)[:3]
+        angle = pick_angle(theme, used_angles)
+        products = []
+        if angle:
+            products = _filter_on_theme(theme, product_search.search_popular(angle['search'], blog, limit=8))[:5]
+            products = _verify_on_theme(theme, products)[:3]
+            if len(products) < 2:
+                log.info('angle "%s": not enough products (%d), using the whole theme',
+                         angle['query'], len(products))
+                angle = None
+        if not angle:
+            products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
+            products = _verify_on_theme(theme, products)[:3]
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))
             continue
-        art = _generate(theme, products)
+        log.info('theme "%s" angle %r', theme['kw'], angle and angle['query'])
+        art = _generate(theme, products, angle=angle)
         bad = unverified_numbers(_all_text(art), products)
         if bad:
             log.info('theme "%s": unverified numbers %s, rewriting once', theme['kw'], bad)
             note = ('次の数字は商品データに無いので削除するか、商品データにある数字に直してください: '
                     + '、'.join(bad))
-            art = _generate(theme, products, fix_note=note)
+            art = _generate(theme, products, fix_note=note, angle=angle)
             bad = unverified_numbers(_all_text(art), products)
         if bad:
             log.warning('theme "%s": still unverified %s, skipping', theme['kw'], bad)
@@ -431,7 +581,7 @@ def run() -> str | None:
             continue
         body = _assemble(theme, products, art, blog['amazon_affiliate_tag'])
         sheets.append_queue_article(
-            article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}',
+            article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}' + (f'#{angle["query"]}' if angle else ''),
             created_at=now.strftime('%Y-%m-%d %H:%M:%S'),
             title=title,
             body_md=body,

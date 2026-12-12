@@ -36,6 +36,7 @@ def _entries(user: str, blog: str, auth) -> list[dict]:
             links = {l.get('rel'): l.get('href') for l in e.findall('a:link', NS)}
             out.append({
                 'title': e.findtext('a:title', default='', namespaces=NS),
+                'published': e.findtext('a:published', default='', namespaces=NS),
                 'draft': draft == 'yes',
                 'edit': links.get('edit'),
                 'alternate': links.get('alternate'),

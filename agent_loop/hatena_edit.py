@@ -77,3 +77,23 @@ def set_content(edit_url: str, new_content: str) -> None:
     root = _get(edit_url)
     root.find('a:content', NS).text = new_content
     _put(edit_url, root)
+
+
+def is_draft(edit_url: str) -> bool:
+    root = _get(edit_url)
+    return (root.findtext('app:control/app:draft', default='no', namespaces=NS) or '').strip() == 'yes'
+
+
+def set_draft(edit_url: str) -> bool:
+    """公開中の記事を下書きに戻す。本文・タイトル・日時はそのまま。
+    はてなの仕様書に「公開→下書き」の記載がないため、保存後に読み直して下書きになったかを返す。"""
+    root = _get(edit_url)
+    control = root.find('app:control', NS)
+    if control is None:
+        control = ET.SubElement(root, f'{{{NS["app"]}}}control')
+    draft = control.find('app:draft', NS)
+    if draft is None:
+        draft = ET.SubElement(control, f'{{{NS["app"]}}}draft')
+    draft.text = 'yes'
+    _put(edit_url, root)
+    return is_draft(edit_url)
