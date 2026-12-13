@@ -290,10 +290,14 @@ def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
     # 「おすすめ」付きの語 (買う前の人の検索) を先に集め、2段目もそちらから掘る
     queries = [f'{theme["name"]} おすすめ ', f'{theme["kw"]} おすすめ ', f'{theme["kw"]} ']
 
+    theme_words = set(_nfkc(theme['kw']).lower().split()) | {_nfkc(theme['name']).lower()}
+
     def usable(sgt: str) -> bool:
-        # 数字入りの語 (「100wh」「6畳」など) は、商品データで裏付けられないことが多いので使わない
+        # テーマ以外の語に数字が入ったもの (「100wh」「6畳」など) は、商品データで裏付けられない
+        # ことが多いので使わない。テーマ自体の数字 (「65W」など) は問題ない
+        extra = [w for w in sgt.lower().split() if w not in theme_words]
         return (bool(sgt) and sgt not in cands and sgt not in used_angles
-                and len(sgt.split()) >= 2 and not re.search(r'\d', sgt))
+                and len(sgt.split()) >= 2 and not any(re.search(r'\d', w) for w in extra))
 
     cands: list[str] = []
     for q in queries:
@@ -303,7 +307,7 @@ def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
                 cands.append(sgt)
     # 2段目: 条件が入った語をさらに掘る (「加湿器 おすすめ 寝室」→「加湿器 おすすめ 寝室 静か」)。
     # 条件が2つ以上重なった語ほど、大手サイトと競合しにくい
-    base = set(_nfkc(theme['kw']).lower().split()) | {_nfkc(theme['name']).lower()} | _GENERIC_WORDS
+    base = theme_words | _GENERIC_WORDS
     seeds = [c for c in cands if any(w.lower() not in base for w in c.split())][:8]
     for c in seeds:
         for sgt in google_suggestions(c + ' '):
