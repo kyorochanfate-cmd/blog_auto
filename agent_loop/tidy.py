@@ -68,6 +68,11 @@ def build_list() -> list[list]:
         old = prev.get(e['alternate'], {})
         rows.append([published, e['title'], e['alternate'], who, prop, why,
                      old.get('判断') or prop, old.get('結果', '')])
+    # 下書きに戻した記事の行は消さずに残す (アクセスがあれば再公開するため)
+    listed = {r[2] for r in rows}
+    for url, old in prev.items():
+        if url not in listed and old.get('結果'):
+            rows.append([old.get(h, '') for h in TIDY_HEADER])
     rows.sort(key=lambda r: r[0], reverse=True)
     return rows
 

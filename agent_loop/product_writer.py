@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import logging
 import os
@@ -115,7 +116,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 「{theme}」を探している読者向けに、下の商品データだけを材料にして、
 楽天で人気の{n}商品を紹介する記事を書いてください。
 
-{angle_section}# 絶対のルール
+{angle_section}{hints_section}# 絶対のルール
 - 書いてよい事実は、下の商品データ（商品名・価格・説明文・レビュー件数・評価）に書かれていることだけ
 - 容量・出力・重さ・サイズ・時間などの数字は、商品データにあるものだけを書く。無ければ数字を出さない
 - 実際に使った・持っているという書き方は禁止（「使ってみた」「届いた」「私の家では」など）
@@ -133,8 +134,9 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
   - body: 特徴の紹介 (200〜350字、2〜3段落)
   - good_for: 向いている人・場面を2つ (各40字以内)
   - caution: 気になる点を1つ (60字以内。商品データから言えることだけ)
+- top_pick: 迷った人に1つ勧めるならどれか。{"index": 番号, "reason": "選ぶ理由 (50字以内。商品データとレビューの多さ・評価から言えること)"}
 - conclusion: まとめ (150〜250字)。どんな人にどれが合うか
-- faq: よくある質問を2つ（答えは商品データから言えることだけ）
+- faq: よくある質問を2〜3つ。{faq_note}答えは商品データから言えることだけ。言えない時は「商品ページで要確認」と書く
 - title: 記事タイトル（32字前後。「{theme}」を含める。誇張しない）
 - description: 検索結果に出る説明文 (80〜110字)
 
@@ -142,7 +144,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 {products}
 
 # 出力 (JSONのみ。コードフェンス不要)
-{{"title": "...", "description": "...", "intro": "...", "products": [{{"index": 1, "short_name": "...", "heading": "...", "body": "...", "good_for": ["...", "..."], "caution": "..."}}], "conclusion": "...", "faq": [{{"q": "...", "a": "..."}}]}}
+{{"title": "...", "description": "...", "intro": "...", "products": [{{"index": 1, "short_name": "...", "heading": "...", "body": "...", "good_for": ["...", "..."], "caution": "..."}}], "top_pick": {{"index": 1, "reason": "..."}}, "conclusion": "...", "faq": [{{"q": "...", "a": "..."}}]}}
 """
 
 
@@ -220,6 +222,81 @@ def _verify_on_theme(theme: dict, products: list[dict]) -> list[dict]:
     return [p for i, p in enumerate(products, 1) if i in ok]
 
 
+# 1件売れた時の報酬が大きい (価格の高い) テーマは、少し選ばれやすくする
+HIGH_PRICE_THEMES = {
+    'ロボット掃除機', '軽量コードレス掃除機', 'ポータブル電源', 'スマートウォッチ', 'ノイキャン付きワイヤレスイヤホン',
+    '速乾ヘアドライヤー', '電動シェーバー', '電動歯ブラシ', '前後2カメラのドライブレコーダー', '布団乾燥機',
+    'ポータブルSSD', 'ブレンダー', 'モニターアーム', 'ペット見守りカメラ', '自動給餌器', '口腔洗浄器',
+    'マッサージガン', 'フットマッサージャー', '大容量モバイルバッテリー', 'Webカメラ',
+}
+HIGH_PRICE_WEIGHT = 1.4
+
+
+def extra_themes() -> list[dict]:
+    """毎週の学習で追加されたテーマ (⑫追加テーマ)。読めなければ空。"""
+    out = []
+    for r in sheets.read_rows_safe(sheets.SHEET_EXTRA_THEMES):
+        kw, name = (r.get('キーワード') or '').strip(), (r.get('呼び名') or '').strip()
+        if kw and name and not any(t['kw'] == kw for t in THEMES):
+            out.append({'kw': kw, 'name': name, 'category': (r.get('カテゴリー') or '').strip()})
+    return out
+
+
+def all_themes() -> list[dict]:
+    return THEMES + extra_themes()
+
+
+def load_hints() -> dict:
+    """伸びた記事 (⑪) と他ブログの人気記事 (⑬) から、記事づくりの参考を作る。"""
+    wins = sheets.read_rows_safe(sheets.SHEET_WINNERS)
+
+    def num(r, k):
+        try:
+            return float(r.get(k) or 0)
+        except ValueError:
+            return 0.0
+    good = [r for r in wins if num(r, '検索表示') > 0 or num(r, 'PV') >= 3]
+    queries = [r['検索語'] for r in good if r.get('検索語')][:10]
+    titles = [r['タイトル'] for r in good if r.get('タイトル')][:5]
+    others = sorted(sheets.read_rows_safe(sheets.SHEET_OTHERS), key=lambda r: -num(r, 'ブックマーク数'))
+    other_titles = list(dict.fromkeys(r['タイトル'] for r in others if r.get('タイトル')))[:8]
+    return {'queries': queries, 'titles': titles, 'other_titles': other_titles}
+
+
+_HINTS_SECTION = """# 参考 (形だけ。言い回しや内容を写さない)
+{lines}
+- 上の例のうち「読者の悩み→解決」「選ぶ基準がはっきり」の形は取り入れてよい
+- タイトルをそのまま、またはほぼ同じ形で使うのは禁止。体験談の形 (「〇〇した私が」「買ってよかった」) は使わない
+
+"""
+
+
+def _hints_section(hints: dict | None) -> str:
+    if not hints:
+        return ''
+    lines = []
+    if hints.get('titles'):
+        lines.append('- このブログで読まれた記事のタイトル: ' + ' / '.join(hints['titles']))
+    if hints.get('other_titles'):
+        lines.append('- 他のブログで人気の記事タイトル: ' + ' / '.join(hints['other_titles']))
+    return _HINTS_SECTION.replace('{lines}', '\n'.join(lines)) if lines else ''
+
+
+_QUESTION_RE = re.compile(r'(うるさい|音|静か|壊れ|寿命|電気代|手入れ|カビ|違い|どっち|デメリット|メリット|'
+                          r'選び方|何年|洗える|重い|熱い|充電|使い方|置き場所|安全)')
+
+
+def question_suggestions(theme: dict, limit: int = 6) -> list[str]:
+    """テーマについて検索されている疑問 (「加湿器 うるさい」など)。FAQ の題材にする。"""
+    out = []
+    for q in (f'{theme["name"]} ', f'{theme["kw"]} '):
+        for sgt in google_suggestions(q):
+            sgt = _nfkc(sgt).strip()
+            if _QUESTION_RE.search(sgt) and sgt not in out:
+                out.append(sgt)
+    return out[:limit]
+
+
 def _pick_themes(used: list[str], month: int, k: int = 5,
                  weights: dict[str, float] | None = None) -> list[dict]:
     """今の季節に合い、直近で使っていないテーマを k 個選ぶ。
@@ -227,17 +304,21 @@ def _pick_themes(used: list[str], month: int, k: int = 5,
     weights (週1回の分析が出す「選ばれやすさ」) があれば、成績の良いテーマほど
     選ばれやすくする。ただし偏りすぎないよう、3回に1回は重みを無視して選ぶ。
     """
+    themes = all_themes()
     recent = set(used[-30:])
-    pool = [t for t in THEMES if month in t.get('months', range(1, 13)) and t['kw'] not in recent]
+    pool = [t for t in themes if month in t.get('months', range(1, 13)) and t['kw'] not in recent]
     if not pool:
-        pool = [t for t in THEMES if month in t.get('months', range(1, 13))]
+        pool = [t for t in themes if month in t.get('months', range(1, 13))]
     weights = weights or {}
+
+    def w(t: dict) -> float:
+        return weights.get(t['kw'], 1.0) * (HIGH_PRICE_WEIGHT if t['name'] in HIGH_PRICE_THEMES else 1.0)
     picked = []
     while pool and len(picked) < k:
-        if random.random() < 1 / 3 or not weights:
+        if random.random() < 1 / 3:
             t = random.choice(pool)
         else:
-            t = random.choices(pool, weights=[weights.get(x['kw'], 1.0) for x in pool])[0]
+            t = random.choices(pool, weights=[w(x) for x in pool])[0]
         picked.append(t)
         pool.remove(t)
     return picked
@@ -251,8 +332,18 @@ _SUGGEST_URL = 'https://suggestqueries.google.com/complete/search'
 _GENERIC_WORDS = {'おすすめ', '人気', 'ランキング', '比較', '最強', 'コスパ'}
 
 
+_SUGGEST_CACHE: dict[str, list[str]] = {}
+
+
 def google_suggestions(query: str) -> list[str]:
-    """Google の検索候補 (日本)。取れなければ空。"""
+    """Google の検索候補 (日本)。取れなければ空。同じ実行中は同じ語を2回取りに行かない。"""
+    if query in _SUGGEST_CACHE:
+        return _SUGGEST_CACHE[query]
+    _SUGGEST_CACHE[query] = _fetch_suggestions(query)
+    return _SUGGEST_CACHE[query]
+
+
+def _fetch_suggestions(query: str) -> list[str]:
     import requests
     try:
         r = requests.get(_SUGGEST_URL, timeout=10, params={
@@ -278,14 +369,14 @@ _ANGLE_PROMPT = """「{name}」の商品比較記事を書きます。下は Goo
 - 店名・通販サイト名・1つのメーカー名が入った語、英語・海外の話、知恵袋
 - 使い方・掃除・捨て方・故障・意味・危険・レンタル・いらないなど、商品選びではない調べもの
 - 次の語 (以前の記事で使った): {used}
-
+{wins}
 {items}
 
 出力 (JSONのみ): {{"index": 番号 (合う語が無ければ 0), "search": "楽天で商品を探すキーワード (2〜3語。例: 加湿器 寝室)", "reader": "どんな読者か (25字以内)"}}
 """
 
 
-def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
+def pick_angle(theme: dict, used_angles: set[str], won_queries: list[str] | None = None) -> dict | None:
     """テーマの検索候補から、記事の切り口を1つ選ぶ。選べなければ None (従来どおりテーマ全体で書く)。"""
     # 「おすすめ」付きの語 (買う前の人の検索) を先に集め、2段目もそちらから掘る
     queries = [f'{theme["name"]} おすすめ ', f'{theme["kw"]} おすすめ ', f'{theme["kw"]} ']
@@ -321,6 +412,8 @@ def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
     items = '\n'.join(f'{i}. {c}' for i, c in enumerate(cands, 1))
     prompt = (_ANGLE_PROMPT.replace('{name}', theme['name'])
               .replace('{used}', '、'.join(sorted(used_angles)[-30:]) or 'なし')
+              .replace('{wins}', ('参考: このブログで検索に表示された語 (似た種類の語を優先してよい): '
+                                  + '、'.join(won_queries) + '\n') if won_queries else '')
               .replace('{{', '{').replace('}}', '}').replace('{items}', items))
     try:
         resp = client.models.generate_content(model=model, contents=prompt)
@@ -407,14 +500,19 @@ Google で「{query}」と検索した人 ({reader}) に向けて書く。
 """
 
 
-def _generate(theme: dict, products: list[dict], fix_note: str = '', angle: dict | None = None) -> dict:
+def _generate(theme: dict, products: list[dict], fix_note: str = '', angle: dict | None = None,
+              hints: dict | None = None, questions: list[str] | None = None) -> dict:
     """紹介文を書く。普段は GEMINI_MODEL (無料枠の Flash)。
     GEMINI_WRITER_MODEL を設定した時だけ本文をそのモデルで書き、使えなければ GEMINI_MODEL で書く。"""
     client = genai.Client(api_key=os.environ['GEMINI_API_KEY'])
     # 商品説明文に { } が入ることがあるので str.format は使わない
     angle_section = (_ANGLE_SECTION.replace('{query}', angle['query'])
                      .replace('{reader}', angle.get('reader') or '条件を絞って探している人')) if angle else ''
+    faq_note = ('次の「実際に検索されている疑問」のうち、商品データで答えられるものを優先する: '
+                + '、'.join(questions) + '。') if questions else ''
     prompt = (_PROMPT.replace('{angle_section}', angle_section)
+              .replace('{hints_section}', _hints_section(hints))
+              .replace('{faq_note}', faq_note)
               .replace('{theme}', theme['name'])
               .replace('{n}', str(len(products)))
               .replace('{{', '{').replace('}}', '}')
@@ -462,6 +560,9 @@ def _all_text(art: dict) -> str:
     parts += ['\n'.join([p.get('heading', ''), p.get('body', ''), *(p.get('good_for') or []), p.get('caution', '')])
               for p in art.get('products', [])]
     parts += [f.get('q', '') + '\n' + f.get('a', '') for f in art.get('faq', [])]
+    top = art.get('top_pick')
+    if isinstance(top, dict):
+        parts.append(str(top.get('reason', '')))
     return '\n'.join(parts)
 
 
@@ -501,21 +602,78 @@ def categories_for(article_id: str) -> list[str]:
     kw = theme_kw_of(article_id)
     theme = next((t for t in THEMES if t['kw'] == kw), None)
     if not theme:
-        return ['商品比較']
+        extra = next((t for t in extra_themes() if t['kw'] == kw), None)
+        group = extra.get('category') if extra else ''
+        return ['商品比較'] + ([group] if group in CATEGORY_GROUPS else [])
     group = next((g for g, names in CATEGORY_GROUPS.items() if theme['name'] in names), '')
     return ['商品比較'] + ([group] if group else [])
 
 
-def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> str:
-    by_index = {int(p.get('index', 0)): p for p in art.get('products', [])}
+def _top_pick(products: list[dict], art: dict) -> tuple[int, str]:
+    """「迷ったらこれ」の商品番号 (1始まり) と理由。Gemini の指定が無効なら、レビュー件数が最多のもの。"""
+    top = art.get('top_pick') if isinstance(art.get('top_pick'), dict) else {}
+    idx = top.get('index')
+    reason = str(top.get('reason') or '').strip()
+    if str(idx).isdigit() and 1 <= int(idx) <= len(products):
+        return int(idx), reason
+    best = max(range(len(products)), key=lambda i: products[i]['review_count'])
+    return best + 1, ''
+
+
+def _top_pick_box(short: str, reason: str, product: dict) -> str:
+    """導入のすぐ後に置く「迷ったらこれ」の枠と楽天ボタン (スマホで最後まで読まない人向け)。"""
+    url = product.get('affiliate_url') or ''
+    if not url:
+        return ''
+    reason = reason or f'楽天でレビュー{product["review_count"]:,}件・平均{product["review_average"]:.2f}と、多くの人に選ばれています。'
+    return (
+        '<div style="border:2px solid #bf0000;border-radius:10px;padding:12px 14px;margin:16px 0;background:#fff8f8;">'
+        f'<p style="margin:0 0 6px;font-weight:700;font-size:15px;">迷ったらこれ：{html.escape(short)}</p>'
+        f'<p style="margin:0 0 10px;font-size:14px;line-height:1.6;">{html.escape(reason)}</p>'
+        f'<a href="{html.escape(url, quote=True)}" target="_blank" rel="nofollow sponsored noopener" '
+        'style="display:block;text-align:center;background:#bf0000;color:#fff;padding:10px;border-radius:8px;'
+        'font-weight:700;text-decoration:none;">楽天市場で見る</a></div>'
+    )
+
+
+def _table_marks(products: list[dict]) -> dict[int, str]:
+    """比較表の商品名の後ろに付ける印 (レビュー数が最多・評価が最高)。"""
+    marks: dict[int, list[str]] = {}
+    most = max(range(len(products)), key=lambda i: products[i]['review_count'])
+    marks.setdefault(most, []).append('レビュー数が最多')
+    best = max(range(len(products)), key=lambda i: products[i]['review_average'])
+    if products[best]['review_average'] > products[most]['review_average']:
+        marks.setdefault(best, []).append('評価が最高')
+    return {i + 1: '（' + '・'.join(m) + '）' for i, m in marks.items()}
+
+
+def related_articles(article_id_theme_kw: str, posted: list[dict], k: int = 3) -> list[tuple[str, str]]:
+    """同じカテゴリーの公開済み記事 (新しい順)。足りなければほかの商品比較記事で埋める。"""
+    mine = categories_for(f'x-p:{article_id_theme_kw}')[1:]
+    prods = [a for a in posted if 'p:' in a.get('id', '') and a.get('url')]
+    prods.sort(key=lambda a: a.get('posted_at', ''), reverse=True)
+    same = [a for a in prods if mine and categories_for(a['id'])[1:] == mine]
+    rest = [a for a in prods if a not in same]
+    return [(a['title'], a['url']) for a in (same + rest)[:k]]
+
+
+def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str,
+              related: list[tuple[str, str]] | None = None) -> str:
+    by_index = {int(p.get('index', 0)): p for p in art.get('products', []) if str(p.get('index', '')).isdigit()}
     shops = '楽天市場・Amazon' if (amazon_tag or '').strip() else '楽天市場'
     lines = [f'※本記事にはアフィリエイト広告（{shops}）が含まれます。', '',
              _paragraphs(art.get('intro', '')), '']
+    ti, reason = _top_pick(products, art)
+    box = _top_pick_box(_short_name(by_index.get(ti, {}).get('short_name', ''), products[ti - 1]['name']),
+                        reason, products[ti - 1])
+    if box:
+        lines += [box, '']
     # 比較表は Gemini ではなくデータから作る (数字の書き間違いを防ぐ)
+    marks = _table_marks(products)
     lines += ['## 比較表', '', '| 商品 | 価格 | レビュー |', '|---|---|---|']
     for i, p in enumerate(products, 1):
         sec = by_index.get(i, {})
-        label = _short_name(sec.get('short_name', ''), p['name'])
+        label = _short_name(sec.get('short_name', ''), p['name']) + marks.get(i, '')
         lines.append(f'| {label} | {p["price"]:,}円 | {p["review_average"]:.2f}（{p["review_count"]:,}件） |')
     lines += ['', '※価格とレビューは記事作成時点の楽天市場の表示です。最新の価格は各ショップでご確認ください。', '']
     for i, p in enumerate(products, 1):
@@ -538,6 +696,8 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
         lines += ['## よくある質問', '']
         for f in faq:
             lines += [f'**Q. {f.get("q", "").strip()}**', '', f'A. {f.get("a", "").strip()}', '']
+    if related:
+        lines += ['## 関連記事', ''] + [f'- [{t}]({u})' for t, u in related] + ['']
     return '\n'.join(lines).strip() + '\n'
 
 
@@ -546,15 +706,17 @@ def _products_for(theme: dict, query: str, blog: dict) -> list[dict]:
     return _verify_on_theme(theme, products)[:3]
 
 
-def _write_one(theme: dict, angle: dict | None, products: list[dict], blog: dict, now) -> str | None:
+def _write_one(theme: dict, angle: dict | None, products: list[dict], blog: dict, now,
+               hints: dict | None = None, posted: list[dict] | None = None) -> str | None:
     """記事を書いて事実チェックを通ったら③に追加し、タイトルを返す。"""
-    art = _generate(theme, products, angle=angle)
+    questions = question_suggestions(theme)
+    art = _generate(theme, products, angle=angle, hints=hints, questions=questions)
     bad = unverified_numbers(_all_text(art), products)
     if bad:
         log.info('theme "%s": unverified numbers %s, rewriting once', theme['kw'], bad)
         note = ('次の数字は商品データに無いので削除するか、商品データにある数字に直してください: '
                 + '、'.join(bad))
-        art = _generate(theme, products, fix_note=note, angle=angle)
+        art = _generate(theme, products, fix_note=note, angle=angle, hints=hints, questions=questions)
         bad = unverified_numbers(_all_text(art), products)
     if bad:
         log.warning('theme "%s": still unverified %s, skipping', theme['kw'], bad)
@@ -563,7 +725,8 @@ def _write_one(theme: dict, angle: dict | None, products: list[dict], blog: dict
     if not title or len(art.get('products') or []) < len(products):
         log.warning('theme "%s": incomplete article, skipping', theme['kw'])
         return None
-    body = _assemble(theme, products, art, blog['amazon_affiliate_tag'])
+    body = _assemble(theme, products, art, blog['amazon_affiliate_tag'],
+                     related=related_articles(theme['kw'], posted or []))
     sheets.append_queue_article(
         article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}' + (f'#{angle["query"]}' if angle else ''),
         created_at=now.strftime('%Y-%m-%d %H:%M:%S'),
@@ -590,10 +753,16 @@ def run() -> str | None:
 
     from .performance import load_theme_weights
     themes = _pick_themes(used, now.month, weights=load_theme_weights())
+    hints = load_hints()
+    try:
+        posted = sheets.list_posted_articles()
+    except Exception as e:
+        log.info('posted list failed: %s', e)
+        posted = []
 
     # 1回目: 条件を絞った検索語で書けるテーマだけ
     for theme in themes:
-        angle = pick_angle(theme, used_angles)
+        angle = pick_angle(theme, used_angles, hints.get('queries'))
         if not angle:
             log.info('theme "%s": no long-tail query, trying the next theme', theme['kw'])
             continue
@@ -601,7 +770,7 @@ def run() -> str | None:
         if len(products) < 2:
             log.info('angle "%s": not enough products (%d)', angle['query'], len(products))
             continue
-        title = _write_one(theme, angle, products, blog, now)
+        title = _write_one(theme, angle, products, blog, now, hints, posted)
         if title:
             return title
 
@@ -612,7 +781,7 @@ def run() -> str | None:
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))
             continue
-        title = _write_one(theme, None, products, blog, now)
+        title = _write_one(theme, None, products, blog, now, hints, posted)
         if title:
             return title
     log.warning('no article written today')

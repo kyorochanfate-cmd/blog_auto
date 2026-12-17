@@ -6,7 +6,7 @@ Modes (in execution order for --all):
   --write       C: ②方針 → Gemini → ③投稿待ち記事
   --publish     D: ③投稿待ち記事 → Hatena AtomPub
   --all         毎日の実行: A → 商品紹介記事 → D
-  --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、そのあと --all
+  --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、次に --learn、そのあと --all
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ def main(argv: list[str] | None = None) -> int:
                    help='公開中の全記事を ⑩記事の整理 に書き出し、「下書きに戻す」候補を提案')
     g.add_argument('--tidy-run', action='store_true',
                    help='⑩で判断=下書き の記事を下書きに戻す (HATENA_CLEANUP_CONFIRM=1 の時だけ実際に変更)')
+    g.add_argument('--learn', action='store_true',
+                   help='毎朝の学習: 伸びた記事・他ブログの人気記事を記録、アクセスのある下書き記事を再公開、サイトマップ送信')
     g.add_argument('--publish', action='store_true', help='D: 投稿待ち記事を公開')
     g.add_argument('--weekly-review', action='store_true', help='週1回: 記事ごとの成績を分析し、テーマ・タイトルを改善')
     g.add_argument('--gsc-token', action='store_true', help='Search Console 所有権確認用の meta タグを表示 (一度だけ)')
@@ -62,6 +64,9 @@ def main(argv: list[str] | None = None) -> int:
         weekly_rc = 0
         if datetime.now(timezone(timedelta(hours=9))).weekday() == 0:  # 月曜
             weekly_rc = main(['--weekly-review'] + (['-v'] if args.verbose else []))
+        # 学習 (伸びた記事・他ブログ・下書き記事の再公開など)。失敗してもその日の記事は書き、
+        # ジョブ全体の失敗扱いにもしない (ログには残る)
+        main(['--learn'] + (['-v'] if args.verbose else []))
         # 週1回の分析が失敗しても、その日の記事は書く
         return max(main(['--all'] + (['-v'] if args.verbose else [])), weekly_rc)
 
@@ -92,6 +97,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cleanup_drafts:
         hatena_cleanup.run(confirm=os.environ.get('HATENA_CLEANUP_CONFIRM') == '1')
+        return 0
+
+    if args.learn:
+        from . import learn
+        try:
+            for line in learn.run_daily():
+                print(f'[learn] {line}')
+        except Exception as e:
+            logging.exception('learn failed')
+            print(f'[learn] ERROR: {e}', file=sys.stderr)
+            return 1
         return 0
 
     if args.tidy_list or args.tidy_run:
