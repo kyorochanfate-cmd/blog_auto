@@ -290,10 +290,14 @@ def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
     # 「おすすめ」付きの語 (買う前の人の検索) を先に集め、2段目もそちらから掘る
     queries = [f'{theme["name"]} おすすめ ', f'{theme["kw"]} おすすめ ', f'{theme["kw"]} ']
 
+    theme_words = set(_nfkc(theme['kw']).lower().split()) | {_nfkc(theme['name']).lower()}
+
     def usable(sgt: str) -> bool:
-        # 数字入りの語 (「100wh」「6畳」など) は、商品データで裏付けられないことが多いので使わない
+        # テーマ以外の語に数字が入ったもの (「100wh」「6畳」など) は、商品データで裏付けられない
+        # ことが多いので使わない。テーマ自体の数字 (「65W」など) は問題ない
+        extra = [w for w in sgt.lower().split() if w not in theme_words]
         return (bool(sgt) and sgt not in cands and sgt not in used_angles
-                and len(sgt.split()) >= 2 and not re.search(r'\d', sgt))
+                and len(sgt.split()) >= 2 and not any(re.search(r'\d', w) for w in extra))
 
     cands: list[str] = []
     for q in queries:
@@ -303,7 +307,7 @@ def pick_angle(theme: dict, used_angles: set[str]) -> dict | None:
                 cands.append(sgt)
     # 2段目: 条件が入った語をさらに掘る (「加湿器 おすすめ 寝室」→「加湿器 おすすめ 寝室 静か」)。
     # 条件が2つ以上重なった語ほど、大手サイトと競合しにくい
-    base = set(_nfkc(theme['kw']).lower().split()) | {_nfkc(theme['name']).lower()} | _GENERIC_WORDS
+    base = theme_words | _GENERIC_WORDS
     seeds = [c for c in cands if any(w.lower() not in base for w in c.split())][:8]
     for c in seeds:
         for sgt in google_suggestions(c + ' '):
@@ -537,8 +541,46 @@ def _assemble(theme: dict, products: list[dict], art: dict, amazon_tag: str) -> 
     return '\n'.join(lines).strip() + '\n'
 
 
+def _products_for(theme: dict, query: str, blog: dict) -> list[dict]:
+    products = _filter_on_theme(theme, product_search.search_popular(query, blog, limit=8))[:5]
+    return _verify_on_theme(theme, products)[:3]
+
+
+def _write_one(theme: dict, angle: dict | None, products: list[dict], blog: dict, now) -> str | None:
+    """記事を書いて事実チェックを通ったら③に追加し、タイトルを返す。"""
+    art = _generate(theme, products, angle=angle)
+    bad = unverified_numbers(_all_text(art), products)
+    if bad:
+        log.info('theme "%s": unverified numbers %s, rewriting once', theme['kw'], bad)
+        note = ('次の数字は商品データに無いので削除するか、商品データにある数字に直してください: '
+                + '、'.join(bad))
+        art = _generate(theme, products, fix_note=note, angle=angle)
+        bad = unverified_numbers(_all_text(art), products)
+    if bad:
+        log.warning('theme "%s": still unverified %s, skipping', theme['kw'], bad)
+        return None
+    title = (art.get('title') or '').strip()
+    if not title or len(art.get('products') or []) < len(products):
+        log.warning('theme "%s": incomplete article, skipping', theme['kw'])
+        return None
+    body = _assemble(theme, products, art, blog['amazon_affiliate_tag'])
+    sheets.append_queue_article(
+        article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}' + (f'#{angle["query"]}' if angle else ''),
+        created_at=now.strftime('%Y-%m-%d %H:%M:%S'),
+        title=title,
+        body_md=body,
+    )
+    log.info('queued: %s (angle %r, %d products, %d chars)',
+             title, angle and angle['query'], len(products), len(body))
+    return title
+
+
 def run() -> str | None:
-    """1本書いて③に追加する。題材が見つからない/事実チェックに通らない日は何もしない。"""
+    """1本書いて③に追加する。題材が見つからない/事実チェックに通らない日は何もしない。
+
+    まず「条件を絞った検索語」で書けるテーマを探す (大きな語は大手サイトに勝てないため)。
+    候補のテーマすべてで検索語が見つからなかった日だけ、テーマ全体向けに書く。
+    """
     sheets.ensure_headers()
     ids = sheets.list_queue_ids()
     used = [theme_kw_of(i) for i in ids if 'p:' in i]
@@ -547,46 +589,31 @@ def run() -> str | None:
     blog = _rakuten_blog()
 
     from .performance import load_theme_weights
-    for theme in _pick_themes(used, now.month, weights=load_theme_weights()):
+    themes = _pick_themes(used, now.month, weights=load_theme_weights())
+
+    # 1回目: 条件を絞った検索語で書けるテーマだけ
+    for theme in themes:
         angle = pick_angle(theme, used_angles)
-        products = []
-        if angle:
-            products = _filter_on_theme(theme, product_search.search_popular(angle['search'], blog, limit=8))[:5]
-            products = _verify_on_theme(theme, products)[:3]
-            if len(products) < 2:
-                log.info('angle "%s": not enough products (%d), using the whole theme',
-                         angle['query'], len(products))
-                angle = None
         if not angle:
-            products = _filter_on_theme(theme, product_search.search_popular(theme['kw'], blog, limit=8))[:5]
-            products = _verify_on_theme(theme, products)[:3]
+            log.info('theme "%s": no long-tail query, trying the next theme', theme['kw'])
+            continue
+        products = _products_for(theme, angle['search'], blog)
+        if len(products) < 2:
+            log.info('angle "%s": not enough products (%d)', angle['query'], len(products))
+            continue
+        title = _write_one(theme, angle, products, blog, now)
+        if title:
+            return title
+
+    # 2回目: どのテーマでも書けなかった日だけ、テーマ全体向けに書く
+    log.info('no theme worked with a long-tail query; writing for a whole theme')
+    for theme in themes:
+        products = _products_for(theme, theme['kw'], blog)
         if len(products) < 2:
             log.info('theme "%s": not enough products (%d)', theme['kw'], len(products))
             continue
-        log.info('theme "%s" angle %r', theme['kw'], angle and angle['query'])
-        art = _generate(theme, products, angle=angle)
-        bad = unverified_numbers(_all_text(art), products)
-        if bad:
-            log.info('theme "%s": unverified numbers %s, rewriting once', theme['kw'], bad)
-            note = ('次の数字は商品データに無いので削除するか、商品データにある数字に直してください: '
-                    + '、'.join(bad))
-            art = _generate(theme, products, fix_note=note, angle=angle)
-            bad = unverified_numbers(_all_text(art), products)
-        if bad:
-            log.warning('theme "%s": still unverified %s, skipping', theme['kw'], bad)
-            continue
-        title = (art.get('title') or '').strip()
-        if not title or len(art.get('products') or []) < len(products):
-            log.warning('theme "%s": incomplete article, skipping', theme['kw'])
-            continue
-        body = _assemble(theme, products, art, blog['amazon_affiliate_tag'])
-        sheets.append_queue_article(
-            article_id=f'{now:%Y%m%d-%H%M%S}-p:{theme["kw"]}' + (f'#{angle["query"]}' if angle else ''),
-            created_at=now.strftime('%Y-%m-%d %H:%M:%S'),
-            title=title,
-            body_md=body,
-        )
-        log.info('queued: %s (%d products, %d chars)', title, len(products), len(body))
-        return title
+        title = _write_one(theme, None, products, blog, now)
+        if title:
+            return title
     log.warning('no article written today')
     return None
