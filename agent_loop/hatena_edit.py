@@ -97,3 +97,20 @@ def set_draft(edit_url: str) -> bool:
     draft.text = 'yes'
     _put(edit_url, root)
     return is_draft(edit_url)
+
+
+def set_published(edit_url: str) -> tuple[bool, str]:
+    """下書きを公開に戻す (日時はそのまま)。(公開できたか, 公開後のURL) を返す。"""
+    root = _get(edit_url)
+    control = root.find('app:control', NS)
+    if control is None:
+        control = ET.SubElement(root, f'{{{NS["app"]}}}control')
+    draft = control.find('app:draft', NS)
+    if draft is None:
+        draft = ET.SubElement(control, f'{{{NS["app"]}}}draft')
+    draft.text = 'no'
+    _put(edit_url, root)
+    after = _get(edit_url)
+    ok = (after.findtext('app:control/app:draft', default='no', namespaces=NS) or 'no').strip() != 'yes'
+    url = next((l.get('href') for l in after.findall('a:link', NS) if l.get('rel') == 'alternate'), '')
+    return ok, url or ''
