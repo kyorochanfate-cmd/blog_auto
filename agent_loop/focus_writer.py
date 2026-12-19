@@ -10,7 +10,9 @@
    - 冒頭で「買うべき人 / やめた方がいい人」を言い切る
    - 仕様の数字を「生活での意味」に直す (メーカーの説明を超えて、使う人にどう影響するか)
    - 前のモデル・競合との違いを表にする (材料にある時だけ)
-   - 買う前の注意点、実際に検索されている疑問への答え、出典
+   - 引っかかる点・買う前に確かめること、たこちゃんの本音、出典
+   - 文体は話し言葉まじりで本音とツッコミを入れる (AIっぽい定型句は使わせない)。
+     検索候補から作る「よくある質問」は、無関係な語が混ざって意味不明になったのでやめた
    - 消費電力が分かれば電気代の目安を Python で計算して載せる
 4. 楽天で同じ製品が見つかればリンク、無ければ楽天の検索リンク
 5. 数字の裏付け・材料からの丸写し (20文字以上の一致) を確かめ、通らなければ書き直し1回、だめなら書かない
@@ -95,8 +97,17 @@ _PICK_PROMPT = """ガジェット・家電ブログで、明日の記事にす�
 - 次の製品はもう書いたので選ばない: {used}
 
 # 出力 (JSONのみ。コードフェンス不要。良い順に最大3件。無ければ [])
-[{"index": 番号, "product": "メーカー名 + 製品名 (型番があれば型番)", "category": "次から1つ: {categories}"}]
+[{"index": 番号, "product": "メーカー名 + 製品名 (型番があれば型番。メーカー名と製品名の頭が同じ語なら1回だけ)", "category": "次から1つ: {categories}"}]
 """
+
+
+def clean_product_name(name: str) -> str:
+    """「Rimo Rimo Recorder」のように同じ語が続いたら1つにする。"""
+    out: list[str] = []
+    for w in name.split():
+        if not out or _norm(out[-1]) != _norm(w):
+            out.append(w)
+    return ' '.join(out)
 
 
 def pick_products(headlines: list[dict], used: list[str], k: int = 3) -> list[dict]:
@@ -114,7 +125,7 @@ def pick_products(headlines: list[dict], used: list[str], k: int = 3) -> list[di
             h = headlines[int(d['index'])]
         except (KeyError, ValueError, IndexError, TypeError):
             continue
-        product = str(d.get('product') or '').strip()
+        product = clean_product_name(str(d.get('product') or ''))
         if not product or _norm(product) in {_norm(u) for u in used}:
             continue
         cat = str(d.get('category') or '').strip()
@@ -133,22 +144,6 @@ def fetch_source(item: dict) -> dict | None:
     return {'title': item['title'], 'url': got[0].get('url') or item['link'], 'text': got[0]['text']}
 
 
-def reader_questions(product: str, category: str) -> list[str]:
-    """Google の検索候補から、その製品・ジャンルで実際に検索されている疑問。"""
-    from .product_writer import google_suggestions
-    qs: list[str] = []
-    name = ' '.join(product.split()[:2])
-    for q in (name, f'{name} 違い', f'{category} 選び方' if category else ''):
-        if q:
-            qs += google_suggestions(q)
-    seen, out = set(), []
-    for q in qs:
-        if q not in seen and len(q.split()) >= 2:
-            seen.add(q)
-            out.append(q)
-    return out[:10]
-
-
 def rakuten_item(product: str) -> dict | None:
     from .product_writer import _rakuten_blog
     blog = _rakuten_blog()
@@ -162,27 +157,36 @@ def rakuten_item(product: str) -> dict | None:
 
 # ──────────────── 執筆 ────────────────
 
-_PROMPT = """あなたはガジェット・家電ブログ「たこちゃん、今日もガジェットに絡まる。」の書き手です。
-下の材料 (ニュース記事) だけを使って、「{product}」を買うか迷っている人のための解説記事を書きます。
+_PROMPT = """あなたはガジェット・家電ブログ「たこちゃん、今日もガジェットに絡まる。」の書き手「たこちゃん」です。
+ガジェットが好きすぎて、新製品が出るとつい絡んでしまう。下の材料 (ニュース記事) を読んで、
+「{product}」を買うか迷っている人に、友だちに話すような調子で本音の解説を書きます。
 
-# この記事が読者に渡すもの (Google の「良いレビュー」の条件。全部入れる)
-1. 冒頭で「買うべき人」「やめた方がいい人」を具体的に言い切る (誰にでも勧めない)
-2. 仕様の数字を、生活での意味に直す。メーカーの説明の言い換えではなく、使う人にどう影響するかを書く
-   例: 「重さ約250g」→「スマホより少し重い。片手で長く持つと疲れる重さ」
-       「IPX4」→「雨や水はねは大丈夫。水没や丸洗いは不可」
-       「ANCオンで約42時間」→「毎日往復2時間の通勤なら、3週間ほど充電なしで使える計算」
-   (この「生活での意味」の欄だけは、前提をはっきり書いた上で、仕様の数字から計算した目安を書いてよい)
-3. 前のモデルや競合製品との違い (材料に書かれている時だけ。無ければ compare は空にする)
-4. 良い点だけでなく、買う前に確かめるべき注意点 (サイズ・対応機種・消耗品・価格・発売時期など)
-5. 実際に検索されている疑問に答える: {questions}
+# 中身 (Google の「良いレビュー」の条件。全部入れる)
+1. 先に結論: どんな人なら買い、どんな人はやめておくべきか。誰にでも勧めない
+2. 仕様の数字を、生活での意味に直す。メーカーの説明の言い換えではなく、使う人にどう効くかを書く
+3. 前のモデルや競合との違い (材料に書かれている時だけ。無ければ compare は空にする)
+4. 良い点だけでなく、引っかかる点・買う前に確かめること (サイズ・対応機種・消耗品・月額料金・発売時期など)
+5. たこちゃんの本音 (欲しいか、どこが惜しいか、誰に刺さるか)
+
+# 文体 (いちばん大事。AIっぽい文章にしない)
+- です・ます調だが、かしこまらない。話し言葉をまぜる (「〜なんですよね」「ここ、地味に大事です」「正直、〜」「〜じゃないですか」)
+- 短い文と長い文をまぜる。体言止めや「…」もたまに使う。同じ文末を3回続けない
+- 本音とツッコミを入れる (「このお値段なら…うーん、悪くない」「3カ月たつと自動で月額課金。ここ、忘れがちなので要注意です」)
+- 具体的な場面で語る (満員電車、在宅会議、寝室、台所など)。抽象的なほめ言葉で終わらせない
+- 次の言い回しは使わない: 徹底解説 / 〜と言えるでしょう / 〜が魅力です / 〜を実現 / 非常に / シームレス / 〜な設計になっています / いかがでしたか / 注目です / 最適です / 〜となっています / 魅力的
+- 箇条書きの各行も、説明書のようにせず、ひとことで言い切る
 
 # 絶対のルール
-- 実際に使った・触ったとは書かない (「使ってみた」「私は」は禁止)。発表と仕様から言えることだけを書く
+- 実際に使った・触った・買ったとは書かない (「使ってみた」「試したら」「届いた」は禁止)。感想は「発表を見て思ったこと」として書く
 - 数字 (価格・重さ・サイズ・時間・容量・日付など) は材料にあるものだけ。単位も材料と同じ書き方にする
   材料に無いことは「発表では触れられていない」「公式サイトで要確認」と書く
-- 材料の文章を写さない。20文字以上同じ文を続けない。自分の言葉で言い換える
-- タイトルに「{product_short}」を必ず含め、読者の疑問 (違い・買い・注意点など) を入れる。32字前後
-- です・ます調。やさしく、具体的に
+- 材料の文章を写さない。20文字以上同じ文を続けない
+- 製品名は「{product}」と書く (メーカー名と製品名が同じ語なら1回だけ)
+- タイトルに「{product_short}」を必ず入れる。読者の迷い (買い？・注意点・どんな人向け など) と、ちょっとした本音を入れる。32字前後。「徹底解説」は使わない
+
+# 文体の例 (別の製品の例。言い回しをそのまま使わない)
+「重さは約250g。スマホよりちょっと重いくらいなので、カバンに入れっぱなしでも気にならないはずです。ただ、片手で長く持つとじわじわ効いてくる重さでもあるんですよね。」
+「正直、いちばん引っかかったのは充電端子。いまどき専用ケーブルって…。なくしたら地味に困るやつです。」
 
 # 材料
 出典: {source_title} ({source_url})
@@ -190,17 +194,21 @@ _PROMPT = """あなたはガジェット・家電ブログ「たこちゃん、�
 
 # 出力 (JSONのみ。コードフェンス不要)
 {"title": "...", "description": "検索結果に出る説明 (80字以内)",
- "summary": ["3行まとめの1行目 (40字以内)", "2行目", "3行目"],
- "buy_if": ["買うべき人 (具体的に)", "..."], "skip_if": ["やめた方がいい人", "..."],
+ "lead": "書き出し (2〜3文。読者の「これ気になる」に共感して、何が分かる記事かを言う)",
+ "buy_if": ["買いな人 (具体的に、話し言葉で)", "..."], "skip_if": ["やめておきたい人", "..."],
  "overview": "どんな製品か (2〜3文)",
- "specs": [{"item": "項目 (例: 重さ)", "value": "材料の値 (例: 約250g)", "meaning": "生活での意味"}],
+ "specs": [{"item": "項目 (例: 重さ)", "value": "材料の値 (例: 約250g)", "meaning": "生活での意味 (話し言葉で)"}],
  "compare": {"target": "比べる相手 (前モデル名など。無ければ空)", "rows": [{"item": "項目", "this": "この製品", "target": "相手"}]},
- "sections": [{"heading": "読者の疑問に答える小見出し", "body": "本文 (2〜4段落)"}],
- "cautions": ["買う前の注意点", "...", "..."],
- "faq": [{"q": "...", "a": "..."}],
+ "sections": [{"heading": "読者が気になるところを、話し言葉の小見出しで", "body": "本文 (2〜4段落)"}],
+ "cautions": ["買う前に確かめること", "...", "..."],
+ "honest": "たこちゃんの本音 (3〜5文)",
  "power_w": 消費電力の数字 (材料にW表記がある時だけ。無ければ null),
  "price_yen": 価格の数字 (材料にある時だけ。無ければ null)}
 """
+
+# AIっぽい定型句 (使っていたら書き直させる)
+AI_PHRASES = ['徹底解説', 'と言えるでしょう', 'が魅力です', 'を実現', '非常に', 'シームレス', 'な設計になっています',
+              'いかがでしたか', '注目です', '最適です', 'となっています', '魅力的']
 
 
 def _norm(s: str) -> str:
@@ -244,9 +252,8 @@ def title_has_name(title: str, product: str) -> bool:
     return all(_norm(w) in t for w in short_name(product).split())
 
 
-def _write(item: dict, source: dict, questions: list[str], fix_note: str = '') -> dict:
-    prompt = (_PROMPT.replace('{questions}', '、'.join(questions) or '(候補なし。購入前によくある疑問を自分で選ぶ)')
-              .replace('{product_short}', short_name(item['product']))
+def _write(item: dict, source: dict, fix_note: str = '') -> dict:
+    prompt = (_PROMPT.replace('{product_short}', short_name(item['product']))
               .replace('{product}', item['product'])
               .replace('{source_title}', source['title'])
               .replace('{source_url}', source['url'])
@@ -266,8 +273,8 @@ _NUM_RE = re.compile(r'(\d[\d,.]*)\s*(円|g|kg|mm|cm|m|mAh|Wh|W|V|時間|分|秒
 
 
 def _flatten(art: dict, with_meaning: bool = True) -> str:
-    parts = [art.get('title', ''), art.get('description', ''), art.get('overview', '')]
-    parts += art.get('summary') or []
+    parts = [art.get('title', ''), art.get('description', ''), art.get('lead', ''), art.get('overview', ''),
+             art.get('honest', '')]
     parts += art.get('buy_if') or []
     parts += art.get('skip_if') or []
     parts += art.get('cautions') or []
@@ -278,8 +285,6 @@ def _flatten(art: dict, with_meaning: bool = True) -> str:
         parts += [str(r.get('this', '')), str(r.get('target', ''))]
     for s in art.get('sections') or []:
         parts += [s.get('heading', ''), s.get('body', '')]
-    for f in art.get('faq') or []:
-        parts += [f.get('q', ''), f.get('a', '')]
     return '\n'.join(str(p) for p in parts)
 
 
@@ -318,6 +323,15 @@ def problems(art: dict, item: dict, source: dict) -> list[str]:
         out.append('仕様と「生活での意味」を2つ以上書いてください')
     if len(art.get('sections') or []) < 2:
         out.append('読者の疑問に答える小見出しを2つ以上書いてください')
+    if not str(art.get('honest') or '').strip():
+        out.append('「たこちゃんの本音」(honest) を書いてください')
+    text = _flatten(art)
+    used = [p for p in AI_PHRASES if p in text]
+    if used:
+        out.append('AIっぽい言い回しを使わず、話し言葉で書き直してください: ' + '、'.join(used))
+    for w in ('使ってみた', '試してみた', '試したところ', '届いた', '購入した'):
+        if w in text:
+            out.append(f'実際に使ったような表現「{w}」は禁止です')
     bad = unverified_numbers(art, source['text'])
     if bad:
         out.append('次の数字は材料に無いので、消すか材料にある書き方に直してください: ' + '、'.join(bad))
@@ -375,19 +389,17 @@ def assemble(item: dict, source: dict, art: dict, found: dict | None, related: l
              amazon_tag: str = '') -> str:
     name = item['product']
     L = ['※本記事にはアフィリエイト広告（楽天市場）が含まれます。', '',
-         f'この記事は、{name}の発表内容と仕様をもとに、買うか迷っている人向けに整理したものです'
-         '（実機は試していません。発売後の評判は各ショップのレビューもあわせて確認してください）。', '']
-    summary = [s for s in art.get('summary') or [] if str(s).strip()]
-    if summary:
-        L += ['## 3行まとめ', ''] + [f'- {s}' for s in summary] + ['']
-    L += ['## 結論：買うべき人・やめた方がいい人', '', '**買うべき人**', '']
-    L += [f'- {s}' for s in art.get('buy_if') or []] + ['', '**やめた方がいい人**', '']
+         _paragraphs(art.get('lead')), '',
+         '<p style="font-size:13px;color:#777;">※実機はまだ触っていません。発表された情報をもとに、気になるところを掘っています。'
+         '発売後の評判は各ショップのレビューもあわせてどうぞ。</p>', '']
+    L += ['## 先に結論：こんな人は買い、こんな人はやめておこう', '', '**買いな人**', '']
+    L += [f'- {s}' for s in art.get('buy_if') or []] + ['', '**やめておきたい人**', '']
     L += [f'- {s}' for s in art.get('skip_if') or []] + ['']
     L += [rakuten_button(item, found, amazon_tag), '']
     L += [f'## {name}とは', '', _paragraphs(art.get('overview')), '']
     specs = [s for s in art.get('specs') or [] if str(s.get('value', '')).strip()]
     if specs:
-        L += ['## 主な仕様と、生活での意味', '', '| 項目 | 仕様 | 生活での意味 |', '|---|---|---|']
+        L += ['## 数字で見ると、暮らしではこう', '', '| 項目 | 仕様 | 生活での意味 |', '|---|---|---|']
         L += [f'| {_cell(s.get("item"))} | {_cell(s.get("value"))} | {_cell(s.get("meaning"))} |' for s in specs]
         L += ['']
     cmp = art.get('compare') or {}
@@ -403,12 +415,9 @@ def assemble(item: dict, source: dict, art: dict, found: dict | None, related: l
             L += [f'## {s["heading"].strip()}', '', _paragraphs(s.get('body')), '']
     cautions = [c for c in art.get('cautions') or [] if str(c).strip()]
     if cautions:
-        L += ['## 買う前の注意点', ''] + [f'- {c}' for c in cautions] + ['']
-    faq = art.get('faq') or []
-    if faq:
-        L += ['## よくある質問', '']
-        for f in faq:
-            L += [f'**Q. {str(f.get("q", "")).strip()}**', '', f'A. {str(f.get("a", "")).strip()}', '']
+        L += ['## 買う前に確かめておきたいこと', ''] + [f'- {c}' for c in cautions] + ['']
+    if str(art.get('honest') or '').strip():
+        L += ['## たこちゃんの本音', '', _paragraphs(art['honest']), '']
     L += [rakuten_button(item, found, amazon_tag), '']
     L += ['## 出典', '', f'- [{source["title"]}]({source["url"]})', '']
     if related:
@@ -451,12 +460,11 @@ def write_one(item: dict, now: datetime, posted: list[dict]) -> str | None:
     if not source:
         log.info('"%s": article body not available', item['product'])
         return None
-    questions = reader_questions(item['product'], item.get('category', ''))
-    art = _write(item, source, questions)
+    art = _write(item, source)
     issues = problems(art, item, source)
     if issues:
         log.info('"%s": rewriting once: %s', item['product'], issues)
-        art = _write(item, source, questions, fix_note='\n'.join(f'- {i}' for i in issues))
+        art = _write(item, source, fix_note='\n'.join(f'- {i}' for i in issues))
         issues = problems(art, item, source)
     if issues:
         log.warning('"%s": still has problems, skipping: %s', item['product'], issues)
