@@ -10,7 +10,9 @@ from requests.auth import HTTPBasicAuth
 
 from .hatena_cleanup import NS, _entries
 
-for _p, _u in [('', NS['a']), ('app', NS['app']), ('hatena', 'http://www.hatena.ne.jp/info/xmlns#')]:
+HATENABLOG_NS = 'http://www.hatena.ne.jp/info/xmlns#hatenablog'
+for _p, _u in [('', NS['a']), ('app', NS['app']), ('hatena', 'http://www.hatena.ne.jp/info/xmlns#'),
+               ('hatenablog', HATENABLOG_NS)]:
     ET.register_namespace(_p, _u)
 
 
@@ -114,3 +116,19 @@ def set_published(edit_url: str) -> tuple[bool, str]:
     ok = (after.findtext('app:control/app:draft', default='no', namespaces=NS) or 'no').strip() != 'yes'
     url = next((l.get('href') for l in after.findall('a:link', NS) if l.get('rel') == 'alternate'), '')
     return ok, url or ''
+
+
+def _alternate(root) -> str:
+    return next((l.get('href') for l in root.findall('a:link', NS) if l.get('rel') == 'alternate'), '') or ''
+
+
+def set_custom_url(edit_url: str, path: str) -> str:
+    """記事のURL (/entry/ の後ろ) を path に変える。保存後に読み直した公開URLを返す。
+    はてなの「カスタムURL」(AtomPub の hatenablog:custom-url)。本文・日時は変えない。"""
+    root = _get(edit_url)
+    el = root.find(f'{{{HATENABLOG_NS}}}custom-url')
+    if el is None:
+        el = ET.SubElement(root, f'{{{HATENABLOG_NS}}}custom-url')
+    el.text = path
+    _put(edit_url, root)
+    return _alternate(_get(edit_url))

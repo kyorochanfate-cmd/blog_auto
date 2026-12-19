@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -42,8 +43,10 @@ def propose(title: str, article_id: str | None, published: str = '') -> tuple[st
 
     if 'テスト' in title and ('疎通' in title or title.startswith('【テスト】')):
         return 'このシステム', DRAFT, 'テスト記事'
+    if '-f:' in article_id:
+        return 'このシステム', KEEP, '製品解説記事 (今の書き方)'
     if 'p:' in article_id:
-        return 'このシステム', KEEP, '商品比較記事 (今の書き方)'
+        return 'このシステム', KEEP, '商品比較記事'
     return 'このシステム', DRAFT, 'ニュース解説・体験談風のAI記事 (実際には使っていない)'
 
 
@@ -149,3 +152,43 @@ def run_apply(confirm: bool) -> int:
         time.sleep(1)  # はてなに負担をかけない
     print(f'[tidy] {done}/{len(targets)} 記事を下書きに戻しました')
     return 0
+
+
+_MOVED_RE = re.compile(r'URL変更:\s*(https?://[^\s)）]+)')
+
+
+def restore_urls() -> str:
+    """12/18 に公開に戻した記事は、はてな側でURLが変わってしまった (Google に載っていた元のURLが 404)。
+    ⑩の結果に「URL変更: 新URL」とある記事を、カスタムURLで元のURLに戻す。
+    戻せたら結果に「URL復旧済み」と書くので、毎朝呼んでも同じ記事は2回処理しない。"""
+    rows = [r for r in sheets.read_rows(SHEET_TIDY)
+            if _MOVED_RE.search(str(r.get('結果', ''))) and 'URL復旧済み' not in str(r.get('結果', ''))]
+    if not rows:
+        return ''
+    user, blog, auth = hatena_edit._auth()
+    by_url = {e['alternate']: e['edit'] for e in _entries(user, blog, auth) if e['alternate'] and e['edit']}
+    done = 0
+    for r in rows:
+        old_url = str(r['URL']).strip()
+        new_url = _MOVED_RE.search(str(r['結果'])).group(1)
+        edit = by_url.get(new_url) or by_url.get(old_url)
+        if not edit:
+            log.warning('restore: entry not found %s', new_url)
+            continue
+        if old_url in by_url:  # すでに元のURL
+            sheets.update_cells(SHEET_TIDY, r['_row'], 'H', [f'{r["結果"]} URL復旧済み'])
+            done += 1
+            continue
+        path = old_url.split('/entry/', 1)[1]
+        try:
+            got = hatena_edit.set_custom_url(edit, path)
+        except Exception as e:
+            log.warning('restore failed %s: %s', old_url, e)
+            break
+        if got.rstrip('/') != old_url.rstrip('/'):
+            log.warning('restore did not take effect: wanted %s, got %s', old_url, got)
+            break  # はてなが受け付けないなら、ほかも同じなので止める
+        sheets.update_cells(SHEET_TIDY, r['_row'], 'H', [f'{r["結果"]} URL復旧済み'])
+        done += 1
+        time.sleep(1)
+    return f'URLの復旧: {done}/{len(rows)}記事を元のURLに戻した'

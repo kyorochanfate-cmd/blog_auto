@@ -5,8 +5,8 @@ Modes (in execution order for --all):
   --analyze     B: ①現状データ → Gemini → ②新テイスト方針指示書
   --write       C: ②方針 → Gemini → ③投稿待ち記事
   --publish     D: ③投稿待ち記事 → Hatena AtomPub
-  --all         毎日の実行: A → 商品紹介記事 → D
-  --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、次に --learn、そのあと --all
+  --all         毎日の実行: A → 1製品の解説記事 (focus_writer) → D
+  --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、URLの復旧、そのあと --all
 """
 
 from __future__ import annotations
@@ -34,14 +34,15 @@ def main(argv: list[str] | None = None) -> int:
                    help='公開中の全記事を ⑩記事の整理 に書き出し、「下書きに戻す」候補を提案')
     g.add_argument('--tidy-run', action='store_true',
                    help='⑩で判断=下書き の記事を下書きに戻す (HATENA_CLEANUP_CONFIRM=1 の時だけ実際に変更)')
-    g.add_argument('--learn', action='store_true',
-                   help='毎朝の学習: 伸びた記事・他ブログの人気記事を記録、アクセスのある下書き記事を再公開、サイトマップ送信')
+    g.add_argument('--write-focus', action='store_true', help='C: ニュースから1製品を選んで解説記事 → 投稿待ち追記')
+    g.add_argument('--restore-urls', action='store_true',
+                   help='公開に戻した時にURLが変わった記事を、元のURLに戻す (⑩の結果に「URL変更:」とある記事)')
     g.add_argument('--publish', action='store_true', help='D: 投稿待ち記事を公開')
     g.add_argument('--weekly-review', action='store_true', help='週1回: 記事ごとの成績を分析し、テーマ・タイトルを改善')
     g.add_argument('--gsc-token', action='store_true', help='Search Console 所有権確認用の meta タグを表示 (一度だけ)')
     g.add_argument('--gsc-verify', action='store_true', help='meta タグを貼った後、所有権を確認して登録 (一度だけ)')
     g.add_argument('--backfill', action='store_true', help='既存の posted 記事を④公開済みに取り込む (一度だけ実行)')
-    g.add_argument('--all', action='store_true', help='毎日の実行: GA4集計 → 商品紹介記事 → 公開')
+    g.add_argument('--all', action='store_true', help='毎日の実行: GA4集計 → 1製品の解説記事 → 公開')
     g.add_argument('--scheduled', action='store_true',
                    help='毎朝の自動実行: 月曜 (日本時間) は週1回の分析を先に行い、そのあと --all')
     parser.add_argument('--verbose', '-v', action='store_true')
@@ -64,9 +65,9 @@ def main(argv: list[str] | None = None) -> int:
         weekly_rc = 0
         if datetime.now(timezone(timedelta(hours=9))).weekday() == 0:  # 月曜
             weekly_rc = main(['--weekly-review'] + (['-v'] if args.verbose else []))
-        # 学習 (伸びた記事・他ブログ・下書き記事の再公開など)。失敗してもその日の記事は書き、
-        # ジョブ全体の失敗扱いにもしない (ログには残る)
-        main(['--learn'] + (['-v'] if args.verbose else []))
+        # 公開に戻した時に変わってしまったURLを元に戻す (対象が無ければ何もしない)。
+        # 失敗してもその日の記事は書く
+        main(['--restore-urls'] + (['-v'] if args.verbose else []))
         # 週1回の分析が失敗しても、その日の記事は書く
         return max(main(['--all'] + (['-v'] if args.verbose else [])), weekly_rc)
 
@@ -99,14 +100,14 @@ def main(argv: list[str] | None = None) -> int:
         hatena_cleanup.run(confirm=os.environ.get('HATENA_CLEANUP_CONFIRM') == '1')
         return 0
 
-    if args.learn:
-        from . import learn
+    if args.restore_urls:
+        from . import tidy
         try:
-            for line in learn.run_daily():
-                print(f'[learn] {line}')
+            msg = tidy.restore_urls()
+            print(f'[restore-urls] {msg or "対象なし"}')
         except Exception as e:
-            logging.exception('learn failed')
-            print(f'[learn] ERROR: {e}', file=sys.stderr)
+            logging.exception('restore-urls failed')
+            print(f'[restore-urls] ERROR: {e}', file=sys.stderr)
             return 1
         return 0
 
@@ -159,7 +160,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f'[write] ERROR: {e}', file=sys.stderr)
             rc = 1
 
-    if args.write_products or args.all:
+    if args.write_focus or args.all:
+        from . import focus_writer
+        try:
+            title = focus_writer.run()
+            print(f'[write-focus] title={title!r}')
+        except Exception as e:
+            logging.exception('write-focus failed')
+            print(f'[write-focus] ERROR: {e}', file=sys.stderr)
+            rc = 1
+
+    if args.write_products:
         try:
             title = product_writer.run()
             print(f'[write-products] title={title!r}')

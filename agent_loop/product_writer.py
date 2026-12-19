@@ -116,7 +116,7 @@ _PROMPT = """あなたはガジェット・便利グッズのブログ「たこ�
 「{theme}」を探している読者向けに、下の商品データだけを材料にして、
 楽天で人気の{n}商品を紹介する記事を書いてください。
 
-{angle_section}{hints_section}# 絶対のルール
+{angle_section}# 絶対のルール
 - 書いてよい事実は、下の商品データ（商品名・価格・説明文・レビュー件数・評価）に書かれていることだけ
 - 容量・出力・重さ・サイズ・時間などの数字は、商品データにあるものだけを書く。無ければ数字を出さない
 - 実際に使った・持っているという書き方は禁止（「使ってみた」「届いた」「私の家では」など）
@@ -232,54 +232,8 @@ HIGH_PRICE_THEMES = {
 HIGH_PRICE_WEIGHT = 1.4
 
 
-def extra_themes() -> list[dict]:
-    """毎週の学習で追加されたテーマ (⑫追加テーマ)。読めなければ空。"""
-    out = []
-    for r in sheets.read_rows_safe(sheets.SHEET_EXTRA_THEMES):
-        kw, name = (r.get('キーワード') or '').strip(), (r.get('呼び名') or '').strip()
-        if kw and name and not any(t['kw'] == kw for t in THEMES):
-            out.append({'kw': kw, 'name': name, 'category': (r.get('カテゴリー') or '').strip()})
-    return out
-
-
 def all_themes() -> list[dict]:
-    return THEMES + extra_themes()
-
-
-def load_hints() -> dict:
-    """伸びた記事 (⑪) と他ブログの人気記事 (⑬) から、記事づくりの参考を作る。"""
-    wins = sheets.read_rows_safe(sheets.SHEET_WINNERS)
-
-    def num(r, k):
-        try:
-            return float(r.get(k) or 0)
-        except ValueError:
-            return 0.0
-    good = [r for r in wins if num(r, '検索表示') > 0 or num(r, 'PV') >= 3]
-    queries = [r['検索語'] for r in good if r.get('検索語')][:10]
-    titles = [r['タイトル'] for r in good if r.get('タイトル')][:5]
-    others = sorted(sheets.read_rows_safe(sheets.SHEET_OTHERS), key=lambda r: -num(r, 'ブックマーク数'))
-    other_titles = list(dict.fromkeys(r['タイトル'] for r in others if r.get('タイトル')))[:8]
-    return {'queries': queries, 'titles': titles, 'other_titles': other_titles}
-
-
-_HINTS_SECTION = """# 参考 (形だけ。言い回しや内容を写さない)
-{lines}
-- 上の例のうち「読者の悩み→解決」「選ぶ基準がはっきり」の形は取り入れてよい
-- タイトルをそのまま、またはほぼ同じ形で使うのは禁止。体験談の形 (「〇〇した私が」「買ってよかった」) は使わない
-
-"""
-
-
-def _hints_section(hints: dict | None) -> str:
-    if not hints:
-        return ''
-    lines = []
-    if hints.get('titles'):
-        lines.append('- このブログで読まれた記事のタイトル: ' + ' / '.join(hints['titles']))
-    if hints.get('other_titles'):
-        lines.append('- 他のブログで人気の記事タイトル: ' + ' / '.join(hints['other_titles']))
-    return _HINTS_SECTION.replace('{lines}', '\n'.join(lines)) if lines else ''
+    return THEMES
 
 
 _QUESTION_RE = re.compile(r'(うるさい|音|静か|壊れ|寿命|電気代|手入れ|カビ|違い|どっち|デメリット|メリット|'
@@ -511,7 +465,6 @@ def _generate(theme: dict, products: list[dict], fix_note: str = '', angle: dict
     faq_note = ('次の「実際に検索されている疑問」のうち、商品データで答えられるものを優先する: '
                 + '、'.join(questions) + '。') if questions else ''
     prompt = (_PROMPT.replace('{angle_section}', angle_section)
-              .replace('{hints_section}', _hints_section(hints))
               .replace('{faq_note}', faq_note)
               .replace('{theme}', theme['name'])
               .replace('{n}', str(len(products)))
@@ -602,9 +555,7 @@ def categories_for(article_id: str) -> list[str]:
     kw = theme_kw_of(article_id)
     theme = next((t for t in THEMES if t['kw'] == kw), None)
     if not theme:
-        extra = next((t for t in extra_themes() if t['kw'] == kw), None)
-        group = extra.get('category') if extra else ''
-        return ['商品比較'] + ([group] if group in CATEGORY_GROUPS else [])
+        return ['商品比較']
     group = next((g for g, names in CATEGORY_GROUPS.items() if theme['name'] in names), '')
     return ['商品比較'] + ([group] if group else [])
 
@@ -753,7 +704,7 @@ def run() -> str | None:
 
     from .performance import load_theme_weights
     themes = _pick_themes(used, now.month, weights=load_theme_weights())
-    hints = load_hints()
+    hints = None
     try:
         posted = sheets.list_posted_articles()
     except Exception as e:
@@ -762,7 +713,7 @@ def run() -> str | None:
 
     # 1回目: 条件を絞った検索語で書けるテーマだけ
     for theme in themes:
-        angle = pick_angle(theme, used_angles, hints.get('queries'))
+        angle = pick_angle(theme, used_angles)
         if not angle:
             log.info('theme "%s": no long-tail query, trying the next theme', theme['kw'])
             continue

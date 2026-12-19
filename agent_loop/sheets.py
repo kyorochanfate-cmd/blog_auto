@@ -399,15 +399,6 @@ def set_queue_status_by_url(url: str, status: str) -> bool:
 
 # ──────────────── 学習用シート (伸びた記事・追加テーマ・他ブログ) ────────────────
 
-SHEET_WINNERS = '⑪伸びた記事'
-SHEET_EXTRA_THEMES = '⑫追加テーマ'
-SHEET_OTHERS = '⑬他ブログの人気記事'
-WINNERS_HEADER = ['順位', 'タイトル', 'URL', 'テーマ', '検索語', 'カテゴリー', '検索表示', '検索クリック',
-                  'PV', '商品リンククリック', 'スコア', '更新日']
-EXTRA_THEMES_HEADER = ['追加日', 'キーワード', '呼び名', 'カテゴリー', '理由', '楽天の商品数']
-OTHERS_HEADER = ['取得日', 'タグ', 'タイトル', 'ブックマーク数', 'サイト']
-
-
 def read_rows_safe(name: str) -> list[dict]:
     """シートが無い・読めない時は空。記事作成を止めないため。"""
     try:
