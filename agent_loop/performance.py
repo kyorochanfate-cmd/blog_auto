@@ -1,6 +1,6 @@
 """週1回の分析と改善 (--weekly-review)。
 
-0. 薄い記事 (以前のAIニュース記事など) を下書きに戻す (tidy)
+0. (停止中) 薄い記事を下書きに戻す処理。手で --tidy-list / --tidy-run を使う時だけ
 1. 記事ごとに直近28日の数値を集める
    - Search Console: 検索表示回数・クリック数・平均掲載順位
    - GA4: PV・平均滞在時間・商品リンク (楽天/Amazon 別) のクリック数
@@ -232,15 +232,9 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
                          (sheets.SHEET_SALES, sheets.SALES_HEADER), (sheets.SHEET_CHANGES, sheets.CHANGES_HEADER)]:
         sheets.ensure_sheet(name, header)
 
-    # 0) 薄い記事を下書きに戻す (下書きにした記事は③の status が変わり、この後の集計から外れる)
+    # 0) 以前は薄い記事を自動で下書きに戻していたが、検索から読まれていた記事まで
+    #    外してしまったので止めた (2026-12-19)。手で行う時だけ --tidy-list / --tidy-run
     tidy_msg = ''
-    if not dry_run:
-        try:
-            from . import tidy
-            tidy_msg = tidy.auto()
-        except Exception as e:
-            log.warning('tidy failed: %s', e)
-            tidy_msg = f'薄い記事の整理: 失敗 ({str(e)[:60]})'
 
     gsc_ok = True
     try:
@@ -334,7 +328,8 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
 
     # 4b) カテゴリーが付いていない商品紹介記事に付ける (2026年12月6日より前に公開した分)
     try:
-        cats = {a['url']: product_writer.categories_for(a['id']) for a in sheets.list_posted_articles()}
+        from .hatena_publisher import _categories
+        cats = {a['url']: _categories(a['id']) for a in sheets.list_posted_articles()}
         cats = {u: c for u, c in cats.items() if c}
         missing = hatena_edit.entries_without_category(set(cats)) if cats else {}
         for url, edit_url in missing.items():

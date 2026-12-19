@@ -119,6 +119,14 @@ def _post_entry(title: str, body_md: str, categories: list[str] | None = None) -
     return m.group(1) if m else ''
 
 
+def _categories(article_id: str) -> list[str]:
+    if '-f:' in (article_id or ''):
+        from .focus_writer import categories_for
+    else:
+        from .product_writer import categories_for
+    return categories_for(article_id)
+
+
 def run() -> tuple[int, int]:
     """投稿待ち全件を順次投稿。 (success, failed) を返す。"""
     sheets.ensure_headers()
@@ -135,8 +143,7 @@ def run() -> tuple[int, int]:
             log.info('Skipped stale row=%d title=%s', art.row, art.title)
             continue
         try:
-            from .product_writer import categories_for
-            hatena_url = _post_entry(art.title, art.body_md, categories_for(art.id))
+            hatena_url = _post_entry(art.title, art.body_md, _categories(art.id))
             ts = datetime.now(timezone.utc).isoformat(timespec='seconds')
             sheets.mark_posted(art.row, hatena_url, ts)
             if hatena_url:
