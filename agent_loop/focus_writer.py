@@ -406,7 +406,11 @@ def assemble(item: dict, source: dict, art: dict, found: dict | None, related: l
     rows = [r for r in cmp.get('rows') or [] if str(r.get('item', '')).strip()]
     if str(cmp.get('target') or '').strip() and rows:
         t = _cell(cmp['target'])
-        L += [f'## {t}との違い', '', f'| 項目 | {_cell(short_name(name))} | {t} |', '|---|---|---|']
+        # 列名は「型番だけ」だと相手と同じになることがある (MAPro2000 Type-S と MAPro2000) ので、メーカー名を除いた製品名
+        me = ' '.join(name.split()[1:]) or name
+        if _norm(me) == _norm(t):
+            me = name
+        L += [f'## {t}との違い', '', f'| 項目 | {_cell(me)} | {t} |', '|---|---|---|']
         L += [f'| {_cell(r.get("item"))} | {_cell(r.get("this"))} | {_cell(r.get("target"))} |' for r in rows]
         L += ['']
     L += electricity_lines(art.get('power_w'))
@@ -450,7 +454,21 @@ def related_articles(category: str, posted: list[dict], k: int = 3) -> list[tupl
         return categories_for(a['id'])[1:] if '-f:' in a['id'] else product_categories(a['id'])[1:]
     same = [a for a in arts if category and cat_of(a) == [category]]
     rest = [a for a in arts if a not in same]
-    return [(a['title'], a['url']) for a in (same + rest)[:k]]
+    out = []
+    for a in same + rest:
+        if len(out) >= k:
+            break
+        if _is_live(a['url']):  # 消した記事・下書きに戻した記事へのリンクは載せない
+            out.append((a['title'], a['url']))
+    return out
+
+
+def _is_live(url: str) -> bool:
+    import requests
+    try:
+        return requests.head(url, timeout=10, allow_redirects=True).status_code == 200
+    except Exception:
+        return False
 
 
 # ──────────────── 本体 ────────────────
