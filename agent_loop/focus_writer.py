@@ -197,7 +197,7 @@ _PROMPT = """あなたはガジェット・家電ブログ「たこちゃん、�
  "lead": "書き出し (2〜3文。読者の「これ気になる」に共感して、何が分かる記事かを言う)",
  "buy_if": ["買いな人 (具体的に、話し言葉で)", "..."], "skip_if": ["やめておきたい人", "..."],
  "overview": "どんな製品か (2〜3文)",
- "specs": [{"item": "項目 (例: 重さ)", "value": "材料の値 (例: 約250g)", "meaning": "生活での意味 (話し言葉で)"}],
+ "specs": [{"item": "項目 (例: 重さ)", "value": "材料の値 (例: 約250g)", "meaning": "つまりどういうことか (使う場面で、話し言葉でひとこと)"}],
  "compare": {"target": "比べる相手 (前モデル名など。無ければ空)", "rows": [{"item": "項目", "this": "この製品", "target": "相手"}]},
  "sections": [{"heading": "読者が気になるところを、話し言葉の小見出しで", "body": "本文 (2〜4段落)"}],
  "cautions": ["買う前に確かめること", "...", "..."],
@@ -399,7 +399,7 @@ def assemble(item: dict, source: dict, art: dict, found: dict | None, related: l
     L += [f'## {name}とは', '', _paragraphs(art.get('overview')), '']
     specs = [s for s in art.get('specs') or [] if str(s.get('value', '')).strip()]
     if specs:
-        L += ['## 数字で見ると、暮らしではこう', '', '| 項目 | 仕様 | 生活での意味 |', '|---|---|---|']
+        L += ['## スペックをざっくり言うと', '', '| 項目 | スペック | つまり… |', '|---|---|---|']
         L += [f'| {_cell(s.get("item"))} | {_cell(s.get("value"))} | {_cell(s.get("meaning"))} |' for s in specs]
         L += ['']
     cmp = art.get('compare') or {}
