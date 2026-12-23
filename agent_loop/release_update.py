@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 JST = timezone(timedelta(hours=9))
 MIN_AGE_DAYS = 2
 MAX_AGE_DAYS = 120
-MAX_PER_RUN = 30
+MAX_PER_RUN = 250  # 1日2本 × MAX_AGE_DAYS 日ぶんが入る数
 
 # focus_writer.rakuten_button が商品を見つけられなかった時に置くボタン
 SEARCH_BUTTON_RE = re.compile(
@@ -62,7 +62,7 @@ def run(dry_run: bool = False, today: date | None = None) -> list[str]:
         return []
     edits = hatena_edit.find_edit_urls({a['url'] for a in targets})
     checked = updated = 0
-    for a in targets:
+    for a in sorted(targets, key=lambda a: a['posted_at'], reverse=True):
         if checked >= MAX_PER_RUN:
             break
         edit = edits.get(a['url'])

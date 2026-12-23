@@ -348,7 +348,7 @@ def problems(art: dict, item: dict, source: dict) -> list[str]:
     return out
 
 
-_FACT_NUM_RE = re.compile(r'(\d[\d,.]*)\s*(年|月|日|円)')
+_FACT_NUM_RE = re.compile(r'(\d[\d,.]*)\s*(年|月|日|万|円)')
 
 
 def verified_facts(art: dict, source_text: str) -> dict[str, str]:
@@ -547,10 +547,13 @@ def run() -> list[str]:
     now = datetime.now(JST)
     titles: list[str] = []
     done_categories: set[str] = set()
+    done_names: set[str] = set()
     for item in pick_products(headlines, used, recent_categories=recent_categories):
         if len(titles) >= DAILY_ARTICLES:
             break
         if item.get('category') and item['category'] in done_categories:
+            continue
+        if _norm(short_name(item['product'])) in done_names:
             continue
         try:
             title = write_one(item, now + timedelta(seconds=len(titles)), posted)
@@ -560,6 +563,7 @@ def run() -> list[str]:
         if title:
             titles.append(title)
             done_categories.add(item.get('category') or '')
+            done_names.add(_norm(short_name(item['product'])))
     if not titles:
         log.warning('no product article written today')
     return titles
