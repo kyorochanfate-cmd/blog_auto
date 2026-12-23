@@ -56,6 +56,7 @@ _SKIP_TITLE_RE = re.compile(r'(お買い得品|セール|編集後記|連載|イ
 ELECTRICITY_YEN_PER_KWH = 31  # 全国家庭電気製品公正取引協議会の目安単価 (税込)
 PLAGIARISM_NGRAM = 20
 PLAGIARISM_MAX = 2  # 材料と20文字以上一致する箇所がこれより多ければ書き直し
+DAILY_ARTICLES = 2  # 1日に書く本数 (製品名で検索される入り口を増やす)
 
 
 # ──────────────── 題材選び ────────────────
@@ -95,8 +96,10 @@ _PICK_PROMPT = """ガジェット・家電ブログで、明日の記事にす�
 - 製品名か型番がはっきりしている
 - スマホ本体・PC本体・アプリ・サービス・ソフト・車・法人向け機器・発表会の話・業界ニュースは選ばない
 - 次の製品はもう書いたので選ばない: {used}
+- 最近は「{recent_categories}」の記事が続いているので、同じくらい良い候補なら別のカテゴリーを先にする
+  (読者の層と検索の入り口を広げるため。ただし条件に合わない製品を無理に選ばない)
 
-# 出力 (JSONのみ。コードフェンス不要。良い順に最大3件。無ければ [])
+# 出力 (JSONのみ。コードフェンス不要。良い順に最大6件。無ければ [])
 [{"index": 番号, "product": "メーカー名 + 製品名 (型番があれば型番。メーカー名と製品名の頭が同じ語なら1回だけ)", "category": "次から1つ: {categories}"}]
 """
 
@@ -110,13 +113,15 @@ def clean_product_name(name: str) -> str:
     return ' '.join(out)
 
 
-def pick_products(headlines: list[dict], used: list[str], k: int = 3) -> list[dict]:
+def pick_products(headlines: list[dict], used: list[str], k: int = 6,
+                  recent_categories: list[str] | None = None) -> list[dict]:
     from .product_writer import CATEGORY_GROUPS
     if not headlines:
         return []
     lines = '\n'.join(f'[{i}] ({h["source"]}) {h["title"]}' for i, h in enumerate(headlines))
     prompt = (_PICK_PROMPT.replace('{headlines}', lines)
               .replace('{used}', '、'.join(used[-60:]) or '(なし)')
+              .replace('{recent_categories}', '、'.join(dict.fromkeys(recent_categories or [])) or '(なし)')
               .replace('{categories}', '、'.join(CATEGORY_GROUPS)))
     data = _gemini_json(prompt)
     out = []
@@ -194,9 +199,10 @@ _PROMPT = """あなたはガジェット・家電ブログ「たこちゃん、�
 
 # 出力 (JSONのみ。コードフェンス不要)
 {"title": "...", "description": "検索結果に出る説明 (80字以内)",
- "lead": "書き出し (2〜3文。読者の「これ気になる」に共感して、何が分かる記事かを言う)",
+ "lead": "書き出し (2〜3文。読者の「これ気になる」に共感して、何が分かる記事かを言う。検索結果の説明に使われるので、2文目までに製品名を入れる)",
  "buy_if": ["買いな人 (具体的に、話し言葉で)", "..."], "skip_if": ["やめておきたい人", "..."],
  "overview": "どんな製品か (2〜3文)",
+ "facts": {"release": "発売日・発売時期 (材料の書き方のまま。無ければ空)", "price": "価格 (材料の書き方のまま。例: 25,200円 / オープンプライス (実売2万円前後)。無ければ空)"},
  "specs": [{"item": "項目 (例: 重さ)", "value": "材料の値 (例: 約250g)", "meaning": "つまりどういうことか (使う場面で、話し言葉でひとこと)"}],
  "compare": {"target": "比べる相手 (前モデル名など。無ければ空)", "rows": [{"item": "項目", "this": "この製品", "target": "相手"}]},
  "sections": [{"heading": "読者が気になるところを、話し言葉の小見出しで", "body": "本文 (2〜4段落)"}],
@@ -342,6 +348,24 @@ def problems(art: dict, item: dict, source: dict) -> list[str]:
     return out
 
 
+_FACT_NUM_RE = re.compile(r'(\d[\d,.]*)\s*(年|月|日|円)')
+
+
+def verified_facts(art: dict, source_text: str) -> dict[str, str]:
+    """発売日・価格の要約。数字が材料と合わない項目は載せない (書き直しまではしない)。"""
+    src = unicodedata.normalize('NFKC', source_text).replace(',', '').replace(' ', '')
+    facts = art.get('facts') if isinstance(art.get('facts'), dict) else {}
+    out = {}
+    for key in ('release', 'price'):
+        v = _cell(facts.get(key))
+        if not v or v in ('なし', '不明', '未定') or len(v) > 40:
+            continue
+        nums = _FACT_NUM_RE.findall(unicodedata.normalize('NFKC', v))
+        if all(re.search(r'(?<![\d.])' + re.escape(n.replace(',', '').rstrip('.') + u), src) for n, u in nums):
+            out[key] = v
+    return out
+
+
 # ──────────────── 組み立て ────────────────
 
 def _cell(s) -> str:
@@ -388,10 +412,19 @@ def rakuten_button(item: dict, found: dict | None, amazon_tag: str) -> str:
 def assemble(item: dict, source: dict, art: dict, found: dict | None, related: list[tuple[str, str]],
              amazon_tag: str = '') -> str:
     name = item['product']
-    L = ['※本記事にはアフィリエイト広告（楽天市場）が含まれます。', '',
-         _paragraphs(art.get('lead')), '',
-         '<p style="font-size:13px;color:#777;">※実機はまだ触っていません。発表された情報をもとに、気になるところを掘っています。'
+    # はてなは本文の頭から検索結果・SNS用の説明文を作るので、書き出しを先に置く。
+    # 広告の表示は、最初の商品リンクより前・画面の最初に見える位置に置く (ステマ規制)
+    L = [_paragraphs(art.get('lead')), '',
+         '<p style="font-size:13px;color:#777;">※本記事にはアフィリエイト広告（楽天市場）が含まれます。<br>'
+         '※実機はまだ触っていません。発表された情報をもとに、気になるところを掘っています。'
          '発売後の評判は各ショップのレビューもあわせてどうぞ。</p>', '']
+    facts = verified_facts(art, source.get('text', ''))
+    maker = name.split()[0] if len(name.split()) > 1 else ''
+    fact_items = ([f'**メーカー**: {maker}'] if maker else []) + \
+        ([f'**発売**: {facts["release"]}'] if 'release' in facts else []) + \
+        ([f'**価格**: {facts["price"]}'] if 'price' in facts else [])
+    if len(fact_items) >= 2:
+        L += [' ／ '.join(fact_items), '']
     L += ['## 先に結論：こんな人は買い、こんな人はやめておこう', '', '**買いな人**', '']
     L += [f'- {s}' for s in art.get('buy_if') or []] + ['', '**やめておきたい人**', '']
     L += [f'- {s}' for s in art.get('skip_if') or []] + ['']
@@ -497,10 +530,13 @@ def write_one(item: dict, now: datetime, posted: list[dict]) -> str | None:
     return title
 
 
-def run() -> str | None:
-    """1本書いて③に追加する。書ける製品が無い日は何もしない (無理に薄い記事を出さない)。"""
+def run() -> list[str]:
+    """1日 DAILY_ARTICLES 本まで書いて③に追加する。2本目は1本目と別のカテゴリーにする。
+    書ける製品が無い日は書かない (無理に薄い記事を出さない)。"""
     sheets.ensure_headers()
-    used = [product_of(i) for i in sheets.list_queue_ids() if '-f:' in i]
+    ids = [i for i in sheets.list_queue_ids() if '-f:' in i]
+    used = [product_of(i) for i in ids]
+    recent_categories = [c for i in ids[-6:] for c in categories_for(i)[1:]]
     try:
         posted = sheets.list_posted_articles()
     except Exception as e:
@@ -509,13 +545,21 @@ def run() -> str | None:
     headlines = fetch_headlines()
     log.info('headlines: %d', len(headlines))
     now = datetime.now(JST)
-    for item in pick_products(headlines, used):
+    titles: list[str] = []
+    done_categories: set[str] = set()
+    for item in pick_products(headlines, used, recent_categories=recent_categories):
+        if len(titles) >= DAILY_ARTICLES:
+            break
+        if item.get('category') and item['category'] in done_categories:
+            continue
         try:
-            title = write_one(item, now, posted)
+            title = write_one(item, now + timedelta(seconds=len(titles)), posted)
         except Exception as e:
             log.warning('"%s" failed: %s', item['product'], e)
             continue
         if title:
-            return title
-    log.warning('no product article written today')
-    return None
+            titles.append(title)
+            done_categories.add(item.get('category') or '')
+    if not titles:
+        log.warning('no product article written today')
+    return titles

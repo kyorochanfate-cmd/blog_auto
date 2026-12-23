@@ -5,7 +5,7 @@ Modes (in execution order for --all):
   --analyze     B: ①現状データ → Gemini → ②新テイスト方針指示書
   --write       C: ②方針 → Gemini → ③投稿待ち記事
   --publish     D: ③投稿待ち記事 → Hatena AtomPub
-  --all         毎日の実行: A → 1製品の解説記事 (focus_writer) → D
+  --all         毎日の実行: A → 1製品1記事の解説記事を2本まで (focus_writer) → D
   --scheduled   Cloud Scheduler から毎朝呼ばれる: 月曜だけ先に週1回の分析、URLの復旧、そのあと --all
 """
 
@@ -163,8 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.write_focus or args.all:
         from . import focus_writer
         try:
-            title = focus_writer.run()
-            print(f'[write-focus] title={title!r}')
+            titles = focus_writer.run()
+            print(f'[write-focus] titles={titles!r}')
         except Exception as e:
             logging.exception('write-focus failed')
             print(f'[write-focus] ERROR: {e}', file=sys.stderr)

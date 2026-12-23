@@ -12,6 +12,8 @@
    - ②の記事のうち表示の多いものは、検索された言葉を踏まえてタイトルを書き直す
      (週2本まで。4週間後に判定し、クリック率が下がっていたら元に戻す)
 4. 販売終了した商品のリンクを、同じ商品名の楽天検索リンクに直す (link_check)
+   発売前に書いた製品解説に、楽天で売られ始めた商品のカードを入れる (release_update)
+   Google に登録されている記事の数を調べ、サイトマップを送る (index_status)
 5. 楽天リンクが月30回以上押されるようになったら、Amazon の再登録を週報で知らせる
 6. ⑥週報 と ⑨改善ログ に結果を残す
 
@@ -326,6 +328,13 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
         log.warning('link check failed: %s', e)
         actions.append(f'商品リンク点検: 失敗 ({str(e)[:60]})')
 
+    # 4a) 発売前に書いた製品解説の記事に、楽天で売られ始めた商品のカードを入れる
+    try:
+        from . import release_update
+        actions += release_update.run(dry_run=dry_run, today=today)
+    except Exception as e:
+        log.warning('release update failed: %s', e)
+
     # 4b) カテゴリーが付いていない商品紹介記事に付ける (2026年12月6日より前に公開した分)
     try:
         from .hatena_publisher import _categories
@@ -339,6 +348,13 @@ def run(today: date | None = None, dry_run: bool = False) -> dict:
             actions.append(f'カテゴリー追加: {len(missing)}記事')
     except Exception as e:
         log.warning('category backfill failed: %s', e)
+
+    # 4c) Google に登録 (インデックス) されている記事の数
+    try:
+        from . import index_status
+        actions += index_status.run(sheets.list_posted_articles(), dry_run=dry_run)
+    except Exception as e:
+        log.warning('index status failed: %s', e)
 
     # 5) Amazon アソシエイトを登録し直す時期か (楽天リンクが月30回以上押されるようになったら)
     rakuten_clicks = sum(a.get('rakuten_clicks', 0) for a in articles)
